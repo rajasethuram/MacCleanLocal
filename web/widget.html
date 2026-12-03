@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="api-token" content="__TOKEN__">
+<title>Mac Clean · Menu</title>
+<link rel="stylesheet" href="/widget.css">
+</head>
+<body>
+<div class="w">
+  <header class="w-head">
+    <div class="logo">✦</div>
+    <div><div class="w-name">Mac Clean</div><div class="w-sub">Live system stats</div></div>
+  </header>
+
+  <div class="tiles">
+    <div class="tile" id="t-cpu"><div class="t-title"><span class="dot"></span>CPU</div><div class="ring"></div><div class="t-sub"></div></div>
+    <div class="tile" id="t-mem"><div class="t-title"><span class="dot"></span>Memory</div><div class="ring"></div><div class="t-sub"></div></div>
+    <div class="tile" id="t-disk"><div class="t-title"><span class="dot"></span>Disk</div><div class="ring"></div><div class="t-sub"></div></div>
+    <div class="tile" id="t-batt"><div class="t-title"><span class="dot"></span>Battery</div><div class="ring"></div><div class="t-sub"></div></div>
+  </div>
+
+  <div class="strip">
+    <span title="Download">↓ <b id="s-down">–</b></span>
+    <span title="Upload">↑ <b id="s-up">–</b></span>
+    <span title="Uptime">◷ <b id="s-up-time">–</b></span>
+    <span title="Swap used">⇅ <b id="s-swap">–</b></span>
+  </div>
+
+  <div class="rec-box">
+    <div class="rec-head">✧ Recommendations</div>
+    <div id="rec" class="rec"><div class="rec-title">Loading…</div></div>
+    <button class="btn warn" id="free">Free Up Space</button>
+  </div>
+
+  <footer class="w-foot">
+    <button class="btn power" id="quit" title="Quit menu bar widget" aria-label="Quit menu bar widget">⏻</button>
+    <button class="btn go" id="open">✦ Open Mac Clean</button>
+  </footer>
+</div>
+<script src="/widget.js"></script>
+</body>
+</html>

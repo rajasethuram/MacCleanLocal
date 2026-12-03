@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="api-token" content="__TOKEN__">
+<title>Mac Clean Local</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">✦</div>
+      <div><div class="brand-name">Mac Clean</div><div class="brand-sub">Local · nothing leaves this Mac</div></div>
+    </div>
+    <nav id="nav">
+      <button data-view="dashboard" class="active"><span class="ico">◉</span>Dashboard</button>
+      <button data-view="smart"><span class="ico">⌕</span>Smart Scan</button>
+      <div class="nav-group">Cleanup</div>
+      <button data-view="caches"><span class="ico">▤</span>User Caches<span class="pill" data-pill="caches"></span></button>
+      <button data-view="logs"><span class="ico">≡</span>Logs<span class="pill" data-pill="logs"></span></button>
+      <button data-view="dev"><span class="ico">{ }</span>Developer Caches<span class="pill" data-pill="dev"></span></button>
+      <button data-view="trash"><span class="ico">🗑</span>Trash<span class="pill" id="pill-trash"></span></button>
+      <div class="nav-group">Performance</div>
+      <button data-view="memory"><span class="ico">▦</span>Memory Relief</button>
+      <button data-view="startup"><span class="ico">⏻</span>Startup Items</button>
+      <div class="nav-group">Applications</div>
+      <button data-view="uninstall"><span class="ico">⊗</span>Uninstaller</button>
+      <div class="nav-group">Files</div>
+      <button data-view="lens"><span class="ico">◧</span>Space Lens</button>
+      <button data-view="large"><span class="ico">▣</span>Large Files<span class="pill" data-pill="large"></span></button>
+      <button data-view="dups"><span class="ico">⧉</span>Duplicates<span class="pill" data-pill="dups"></span></button>
+      <button data-view="downloads"><span class="ico">↓</span>Old Downloads<span class="pill" data-pill="downloads"></span></button>
+      <button data-view="envs"><span class="ico">⬡</span>Old Project Envs<span class="pill" data-pill="envs"></span></button>
+      <div class="nav-group">Activity</div>
+      <button data-view="history"><span class="ico">↺</span>Clean History</button>
+      <button data-view="settings"><span class="ico">⚙</span>Auto-clean &amp; Alerts</button>
+    </nav>
+    <div class="side-foot">Items go to the Trash, never deleted.<br>Protected folders and company security tools are never touched.</div>
+  </aside>
+
+  <main id="main">
+    <!-- Dashboard -->
+    <section id="view-dashboard" class="view">
+      <header class="view-head"><h1>Dashboard</h1><p class="muted">Live system stats, refreshed every 2 seconds</p></header>
+      <div class="gauges">
+        <div class="card gauge" id="g-cpu"><div class="g-title">CPU</div><div class="ring"></div><div class="g-sub"></div></div>
+        <div class="card gauge" id="g-mem"><div class="g-title">Memory</div><div class="ring"></div><div class="g-sub"></div></div>
+        <div class="card gauge" id="g-disk"><div class="g-title">Disk</div><div class="ring"></div><div class="g-sub"></div></div>
+        <div class="card gauge" id="g-batt"><div class="g-title">Battery</div><div class="ring"></div><div class="g-sub"></div></div>
+      </div>
+      <div class="card strip" id="strip"></div>
+      <div class="two-col">
+        <div class="card">
+          <h3>Recommendations</h3>
+          <div id="recs" class="recs"><div class="muted">Checking…</div></div>
+        </div>
+        <div class="card">
+          <h3>Top processes</h3>
+          <div class="table-wrap"><table class="procs"><thead><tr><th>Process</th><th>CPU</th><th>Memory</th></tr></thead><tbody id="procs"></tbody></table></div>
+        </div>
+      </div>
+      <div class="card chart-card">
+        <h3>Free disk space · last 30 days</h3>
+        <div id="disk-chart" class="chart"><div class="muted">Recording… a point is saved every hour while Mac Clean runs.</div></div>
+      </div>
+    </section>
+
+    <!-- Smart scan -->
+    <section id="view-smart" class="view" hidden>
+      <header class="view-head"><h1>Smart Scan</h1><p class="muted">Scans caches, logs, developer caches, old project envs and old downloads. Nothing is removed until you confirm.</p></header>
+      <div class="smart-hero">
+        <button id="smart-btn" class="scan-btn"><span class="scan-ico">⌕</span><span class="scan-label">Scan</span><span class="scan-sub">One-click review</span></button>
+      </div>
+      <div id="smart-results" class="smart-grid"></div>
+      <div id="smart-actions" class="smart-actions" hidden>
+        <div><div class="big" id="smart-selected">0 B</div><div class="muted">pre-selected safe items (review any card to change)</div></div>
+        <button class="btn primary" id="smart-clean">Move selected to Trash</button>
+      </div>
+    </section>
+
+    <!-- Category (shared view) -->
+    <section id="view-category" class="view" hidden>
+      <header class="view-head row">
+        <div><h1 id="cat-title"></h1><p class="muted" id="cat-desc"></p></div>
+        <div class="head-actions">
+          <label id="opt-days" class="opt" hidden>Older than <input type="number" id="days" value="60" min="1"> days</label>
+          <label id="opt-mb" class="opt" hidden>Bigger than <input type="number" id="minmb" value="500" min="50" step="50"> MB</label>
+          <button class="btn" id="cat-rescan">Scan</button>
+        </div>
+      </header>
+      <div class="list-tools">
+        <div class="muted" id="cat-summary"></div>
+        <div><button class="link" id="sel-all">Select all safe</button> · <button class="link" id="sel-none">Select none</button></div>
+      </div>
+      <div id="cat-list" class="list"></div>
+    </section>
+
+    <!-- Trash -->
+    <section id="view-trash" class="view" hidden>
+      <header class="view-head"><h1>Trash</h1><p class="muted">Space is only freed when the Trash is emptied. Emptying is permanent.</p></header>
+      <div class="gauges">
+        <div class="card stat"><div class="muted">Items in Trash</div><div class="big" id="trash-count">–</div></div>
+        <div class="card stat"><div class="muted">Moved there by Mac Clean since last empty</div><div class="big" id="trash-ours">–</div></div>
+        <div class="card stat"><div class="muted">Free disk space now</div><div class="big" id="trash-free">–</div></div>
+      </div>
+      <div class="card notice">
+        <p>Before emptying: anything you still need (for example <b>ms-playwright</b>, the browsers your Playwright tests use) can be dragged back out of the Trash in Finder, or right-click → <b>Put Back</b>.</p>
+        <div class="row-actions"><button class="btn" id="trash-open">Open Trash in Finder</button><button class="btn danger" id="trash-empty">Empty Trash…</button></div>
+      </div>
+    </section>
+
+    <!-- Memory -->
+    <section id="view-memory" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Memory Relief</h1><p class="muted">Apps using the most memory right now (all their helper processes added up). Quitting asks the app nicely, so it can save first.</p></div>
+        <button class="btn" id="mem-refresh">Refresh</button>
+      </header>
+      <div class="card strip" id="mem-strip"></div>
+      <div id="mem-advice" class="recs"></div>
+      <div id="mem-list" class="list"></div>
+    </section>
+
+    <!-- Startup -->
+    <section id="view-startup" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Startup Items</h1><p class="muted">What starts when you log in or runs in the background. Company security and IT tools are shown but locked.</p></div>
+        <button class="btn" id="startup-refresh">Refresh</button>
+      </header>
+      <h3>Login items</h3><div id="st-login" class="list"></div>
+      <h3 class="mt">Your background agents <span class="muted small">(~/Library/LaunchAgents)</span></h3><div id="st-user" class="list"></div>
+      <h3 class="mt">System agents &amp; daemons <span class="muted small">(read-only, need admin)</span></h3><div id="st-system" class="list"></div>
+    </section>
+
+    <!-- Uninstaller -->
+    <section id="view-uninstall" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Uninstaller</h1><p class="muted">Remove an app together with its leftover files in Library. Apple apps and company security tools are not offered.</p></div>
+        <div class="head-actions"><input id="app-search" class="search" placeholder="Search apps"><button class="btn" id="apps-refresh">Rescan</button></div>
+      </header>
+      <div id="app-list" class="list"></div>
+    </section>
+
+    <!-- Space Lens -->
+    <section id="view-lens" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Space Lens</h1><p class="muted">What takes space in your home folder. Click a box to go inside a folder.</p></div>
+        <button class="btn" id="lens-rescan">Rescan</button>
+      </header>
+      <div id="lens-crumbs" class="crumbs"></div>
+      <div id="lens-map" class="treemap"></div>
+      <div id="lens-list" class="list mt"></div>
+    </section>
+
+    <!-- History -->
+    <section id="view-history" class="view" hidden>
+      <header class="view-head"><h1>Clean History</h1><p class="muted">Everything here went to the Trash. To restore an item, open Trash in Finder and drag it back to the path shown (or right-click → Put Back).</p></header>
+      <div id="history" class="list"></div>
+    </section>
+
+    <!-- Settings -->
+    <section id="view-settings" class="view" hidden>
+      <header class="view-head"><h1>Auto-clean &amp; Alerts</h1><p class="muted">Runs while the menu bar widget is open.</p></header>
+      <div class="card">
+        <h3>Auto-clean</h3>
+        <label class="switch-row"><input type="checkbox" id="ac-on"> <span>Automatically move safe caches and logs to the Trash</span></label>
+        <label class="opt">Every <select id="ac-days"><option value="1">day</option><option value="7">week</option><option value="14">2 weeks</option><option value="30">month</option></select></label>
+        <p class="muted small">Only items that are pre-selected and marked safe. Skips caches of apps that are running, Apple caches, Playwright browsers in use, Maven/Gradle, project envs, downloads and anything you pick by hand. You get a notification with the amount freed.</p>
+        <p class="muted small" id="ac-last"></p>
+        <button class="btn" id="ac-run">Run auto-clean now</button>
+      </div>
+      <div class="card mt">
+        <h3>Menu bar alerts</h3>
+        <p class="muted">The ✦ menu bar icon sends a Mac notification (at most every 6 hours) when:</p>
+        <ul class="muted"><li>free disk space drops below <b>10%</b></li><li>swap is over <b>90%</b> full (memory pressure)</li></ul>
+        <p class="muted small">The icon also shows ⚠︎ while either is true.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="bar" class="bar" hidden>
+  <div><strong id="bar-count">0 items</strong> selected · <span id="bar-size">0 B</span></div>
+  <button class="btn primary" id="bar-clean">Move to Trash</button>
+</div>
+
+<div id="modal" class="modal" hidden>
+  <div class="modal-box">
+    <h2 id="modal-title">Move to Trash?</h2>
+    <p id="modal-body" class="muted"></p>
+    <ul id="modal-list" class="modal-list"></ul>
+    <div class="modal-actions">
+      <button class="btn" id="modal-cancel">Cancel</button>
+      <button class="btn primary" id="modal-ok">Move to Trash</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

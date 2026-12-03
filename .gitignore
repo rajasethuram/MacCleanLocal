@@ -1,0 +1,7 @@
+# Built on each Mac by install.sh (menubar/build.sh); never commit the binary.
+Mac Clean Menu.app/
+.build_hash
+__pycache__/
+*.pyc
+.DS_Store
+*.zip

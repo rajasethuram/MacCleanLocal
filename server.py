@@ -1,0 +1,1259 @@
+#!/usr/bin/env python3
+"""Mac Clean Local: a small Mac cleaner with a web UI that runs only on this Mac.
+
+Privacy and safety:
+  * The server listens on 127.0.0.1 only and makes no internet requests.
+  * Every API call needs a per-run token and a localhost Host header, so other
+    websites open in your browser cannot drive it.
+  * "Clean" never deletes. It moves items to the macOS Trash with /usr/bin/trash.
+    The only permanent action is "Empty Trash", which always asks first.
+  * The server only acts on items its own scans found (the browser sends ids,
+    not paths), and protected folders are refused again at clean time.
+  * Company security / IT tools are never offered for removal or disabling.
+
+Run:  python3 server.py          (opens http://127.0.0.1:8765 in your browser)
+Uses only the Python standard library (works on the macOS system Python 3.9).
+"""
+import ctypes
+import glob
+import hashlib
+import json
+import os
+import plistlib
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HOME = Path.home()
+PORT = int(os.environ.get("MAC_CLEAN_PORT", "8765"))
+APP_DIR = Path(__file__).resolve().parent
+WEB_DIR = APP_DIR / "web"
+DATA_DIR = HOME / ".mac_clean_local"
+HISTORY_FILE = DATA_DIR / "history.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+DISK_HISTORY_FILE = DATA_DIR / "disk_history.json"
+TOKEN = secrets.token_urlsafe(24)
+TRASH_BIN = "/usr/bin/trash"
+UID = os.getuid()
+
+# Never touched, nor anything inside them, nor any folder that contains them.
+PROTECTED = [
+    HOME / "Desktop" / "work",
+    HOME / ".ssh", HOME / ".aws", HOME / ".kube", HOME / ".gnupg", HOME / ".config",
+    HOME / ".claude", HOME / ".claude-personal", HOME / ".claude-office",
+    HOME / "Library" / "Keychains", HOME / "Library" / "Mail",
+    HOME / "Library" / "Messages", HOME / "Library" / "Mobile Documents",
+    HOME / "Library" / "Photos", HOME / "Pictures" / "Photos Library.photoslibrary",
+    DATA_DIR, APP_DIR,
+]
+# Folders that may be scanned inside but never removed themselves.
+NEVER_REMOVE_ITSELF = {
+    HOME, HOME / "Desktop", HOME / "Documents", HOME / "Downloads", HOME / "Library",
+    HOME / "Library" / "Caches", HOME / "Library" / "Logs", HOME / "Library" / "Developer",
+    HOME / "Library" / "Application Support", HOME / "Library" / "Preferences",
+    HOME / "Library" / "Containers", HOME / "Library" / "Group Containers",
+    HOME / "Pictures", HOME / "Movies", HOME / "Music", HOME / ".cache", HOME / ".npm",
+    HOME / "Applications",
+}
+APP_FOLDERS = [Path("/Applications"), HOME / "Applications"]
+
+# Company security / device-management / remote-support tools: shown, never removed or disabled.
+SECURITY_WORDS = (
+    "sentinel", "cososys", "endpoint protector", "eppclient", "epp.", "crowdstrike", "falcon", "instasafe",
+    "zscaler", "jamf", "kandji", "company portal", "intune", "forti", "globalprotect", "paloalto",
+    "netskope", "cisco", "sophos", "defender", "carbonblack", "carbon black", "mosyle", "addigy",
+    "okta", "anydesk", "philandro", "tanium", "trendmicro", "mcafee", "symantec", "cylance",
+)
+
+# Caches that are safe to remove but costly to rebuild: listed, never pre-selected or auto-cleaned.
+CACHE_NOTES = {
+    "ms-playwright-go": "Playwright (Go) browsers",
+    "Cypress": "Cypress binary (re-downloads on next run)",
+    "JetBrains": "JetBrains IDE indexes",
+}
+
+
+def is_security(text):
+    t = (text or "").lower()
+    return any(w in t for w in SECURITY_WORDS)
+
+
+# ---------------------------------------------------------------- safety ---
+
+def _norm(p):
+    """Absolute path with the parent's symlinks resolved, the leaf itself kept."""
+    p = Path(os.path.abspath(p))
+    return Path(os.path.realpath(p.parent)) / p.name
+
+
+def _bundle_id(app_path):
+    try:
+        with open(Path(app_path) / "Contents" / "Info.plist", "rb") as f:
+            return plistlib.load(f).get("CFBundleIdentifier", "") or ""
+    except Exception:
+        return ""
+
+
+def is_protected(path):
+    p = _norm(path)
+    # Uninstaller: a top-level app bundle in /Applications (not Apple's, not security tools).
+    if p.suffix == ".app" and p.parent == Path("/Applications"):
+        bid = _bundle_id(p)
+        return bid.startswith("com.apple.") or is_security(p.name + " " + bid)
+    if p in NEVER_REMOVE_ITSELF:
+        return True
+    if HOME not in p.parents:
+        return True  # only ever act inside your home folder
+    for prot in PROTECTED:
+        if p == prot or prot in p.parents or p in prot.parents:
+            return True
+    if p.suffix == ".app" and is_security(p.name + " " + _bundle_id(p)):
+        return True
+    return False
+
+
+def inside_protected(path):
+    """True for a protected folder or anything in it (used to prune scans)."""
+    p = _norm(path)
+    return any(p == prot or prot in p.parents for prot in PROTECTED)
+
+
+# ------------------------------------------------------------- utilities ---
+
+def _run(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def load_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    DATA_DIR.mkdir(exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.replace(tmp, path)
+
+
+DEFAULT_SETTINGS = {"autoclean": False, "autoclean_days": 7, "last_autoclean": 0, "last_trash_empty": 0}
+_settings_lock = threading.Lock()
+
+
+def load_settings():
+    s = dict(DEFAULT_SETTINGS)
+    s.update(load_json(SETTINGS_FILE, {}))
+    return s
+
+
+def update_settings(**kw):
+    with _settings_lock:
+        s = load_settings()
+        s.update(kw)
+        save_json(SETTINGS_FILE, s)
+        return s
+
+
+def notify(title, text):
+    clean = lambda s: re.sub(r'["\\]', "", str(s))[:200]
+    _run(["osascript", "-e", f'display notification "{clean(text)}" with title "{clean(title)}"'], timeout=10)
+
+
+def du_bytes(path):
+    out = _run(["du", "-skx", str(path)], timeout=900)
+    try:
+        return int(out.split()[0]) * 1024
+    except (IndexError, ValueError):
+        return 0
+
+
+def _age_days(path):
+    try:
+        return int((time.time() - Path(path).lstat().st_mtime) / 86400)
+    except OSError:
+        return None
+
+
+def _children(folder):
+    try:
+        return sorted(p for p in Path(folder).iterdir() if p.name not in (".DS_Store", ".localized"))
+    except OSError:
+        return []
+
+
+_pool = ThreadPoolExecutor(max_workers=12)
+_scan_lock = threading.RLock()
+ITEM_INDEX = {}    # item id -> path (only paths found by our own scans)
+
+
+def register(path):
+    item_id = uuid.uuid4().hex[:12]
+    with _scan_lock:
+        ITEM_INDEX[item_id] = str(path)
+    return item_id
+
+
+# Generic background jobs (Space Lens folders, installed apps).
+JOBS = {}
+
+
+def start_job(key, fn, force=False, max_age=None):
+    with _scan_lock:
+        j = JOBS.get(key)
+        if j and j["status"] == "scanning":
+            return
+        if j and not force and j["status"] == "done" and (max_age is None or time.time() - j["finished"] < max_age):
+            return
+        JOBS[key] = {"status": "scanning", "started": time.time()}
+
+    def run():
+        try:
+            res = fn()
+            with _scan_lock:
+                JOBS[key] = {"status": "done", "result": res, "finished": time.time()}
+        except Exception as e:
+            with _scan_lock:
+                JOBS[key] = {"status": "error", "error": str(e)}
+    threading.Thread(target=run, daemon=True).start()
+
+
+def job_state(key):
+    with _scan_lock:
+        return JOBS.get(key, {"status": "idle"})
+
+
+# ----------------------------------------------------------------- stats ---
+
+class CpuSampler:
+    """CPU % from mach host_statistics deltas (same source Activity Monitor uses)."""
+
+    def __init__(self):
+        self.prev = None
+        self.ok = True
+        try:
+            self.lib = ctypes.CDLL("/usr/lib/libSystem.dylib")
+            self.lib.mach_host_self.restype = ctypes.c_uint
+            self.host = self.lib.mach_host_self()
+        except OSError:
+            self.ok = False
+
+    def _ticks(self):
+        arr = (ctypes.c_uint * 4)()
+        count = ctypes.c_uint(4)
+        if self.lib.host_statistics(self.host, 3, arr, ctypes.byref(count)) != 0:
+            return None
+        return list(arr)  # user, system, idle, nice
+
+    def percent(self):
+        if not self.ok:
+            return None
+        cur = self._ticks()
+        if cur is None:
+            return None
+        prev, self.prev = self.prev, cur
+        if prev is None:
+            time.sleep(0.25)
+            return self.percent()
+        d = [c - p for c, p in zip(cur, prev)]
+        total = sum(d)
+        return round(100.0 * (total - d[2]) / total, 1) if total else 0.0
+
+
+CPU = CpuSampler()
+_net_prev = {"t": None, "rx": 0, "tx": 0}
+_stats_lock = threading.Lock()
+
+
+def memory_stats():
+    total = int(_run(["sysctl", "-n", "hw.memsize"]).strip() or 0)
+    vm = _run(["vm_stat"])
+    m = re.search(r"page size of (\d+)", vm)
+    page = int(m.group(1)) if m else 16384
+
+    def pages(label):
+        m = re.search(re.escape(label) + r":\s+(\d+)", vm)
+        return int(m.group(1)) if m else 0
+
+    app = pages("Anonymous pages") - pages("Pages purgeable")
+    if app <= 0:
+        app = pages("Pages active")
+    wired = pages("Pages wired down")
+    compressed = pages("Pages occupied by compressor")
+    used = (app + wired + compressed) * page
+    swap = _run(["sysctl", "-n", "vm.swapusage"])
+    sw = {}
+    for key in ("total", "used"):
+        m = re.search(key + r" = ([\d.]+)M", swap)
+        sw[key] = float(m.group(1)) * 1024 * 1024 if m else 0
+    return {
+        "total": total, "used": used,
+        "percent": round(100.0 * used / total, 1) if total else None,
+        "wired": wired * page, "compressed": compressed * page, "app": app * page,
+        "swap_total": sw["total"], "swap_used": sw["used"],
+    }
+
+
+def disk_stats():
+    target = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
+    du = shutil.disk_usage(target)
+    used = du.total - du.free
+    return {"total": du.total, "free": du.free, "used": used,
+            "percent": round(100.0 * used / du.total, 1)}
+
+
+def battery_stats():
+    out = _run(["pmset", "-g", "batt"])
+    m = re.search(r"(\d+)%;\s*([^;]+);\s*([^\s]+)", out)
+    if not m:
+        return None
+    src = re.search(r"'([^']+)'", out)
+    return {"percent": int(m.group(1)), "state": m.group(2).strip(),
+            "remaining": m.group(3), "source": src.group(1) if src else ""}
+
+
+def network_stats():
+    rx = tx = 0
+    for line in _run(["netstat", "-ib"]).splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 10 or not cols[2].startswith("<Link#") or cols[0].startswith(("lo", "gif", "stf", "utun", "awdl", "llw", "anpi", "bridge", "ap")):
+            continue
+        off = 1 if ":" in cols[3] else 0  # rows without a MAC address have one column fewer
+        try:
+            rx += int(cols[5 + off])
+            tx += int(cols[8 + off])
+        except (ValueError, IndexError):
+            pass
+    now = time.time()
+    with _stats_lock:
+        prev = dict(_net_prev)
+        _net_prev.update(t=now, rx=rx, tx=tx)
+    if prev["t"] is None or now <= prev["t"]:
+        return {"down": 0, "up": 0}
+    dt = now - prev["t"]
+    return {"down": max(0, (rx - prev["rx"]) / dt), "up": max(0, (tx - prev["tx"]) / dt)}
+
+
+def uptime_seconds():
+    m = re.search(r"sec = (\d+)", _run(["sysctl", "-n", "kern.boottime"]))
+    return int(time.time() - int(m.group(1))) if m else None
+
+
+def top_processes(n=6):
+    rows = []
+    for line in _run(["ps", "-Aceo", "pid,pcpu,rss,comm", "-r"]).splitlines()[1:n + 1]:
+        parts = line.split(None, 3)
+        if len(parts) == 4:
+            rows.append({"pid": int(parts[0]), "cpu": float(parts[1]),
+                         "mem": int(parts[2]) * 1024, "name": parts[3]})
+    return rows
+
+
+def all_stats():
+    with _stats_lock:
+        cpu = CPU.percent()
+    return {
+        "cpu": cpu, "cores": os.cpu_count(), "memory": memory_stats(), "disk": disk_stats(),
+        "battery": battery_stats(), "network": network_stats(), "uptime": uptime_seconds(),
+        "processes": top_processes(), "time": time.time(),
+    }
+
+
+# ------------------------------------------------------- running apps -------
+
+def running_apps():
+    """Group running processes by their outermost .app bundle (memory per app)."""
+    groups = {}
+    for line in _run(["ps", "-axo", "pid=,rss=,comm="]).splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        _pid, rss, comm = parts
+        i = comm.find(".app/")
+        if i < 0:
+            continue
+        bundle = comm[:i + 4]
+        if bundle.startswith(("/System/", "/usr/", "/Library/Apple/")):
+            continue
+        g = groups.setdefault(bundle, {"bundle": bundle, "mem": 0, "procs": 0})
+        try:
+            g["mem"] += int(rss) * 1024
+        except ValueError:
+            pass
+        g["procs"] += 1
+    out = []
+    for g in groups.values():
+        g["name"] = Path(g["bundle"]).stem
+        g["bundle_id"] = _bundle_id(g["bundle"])
+        out.append(g)
+    return out
+
+
+QUIT_INDEX = {}
+
+
+# Quitting these closes every terminal / shell inside them (and anything running there, like Claude Code).
+TERMINAL_APPS = {
+    "com.cmuxterm.app", "dev.warp.warp-stable", "com.apple.terminal", "com.googlecode.iterm2",
+    "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "co.zeit.hyper",
+    "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "com.jetbrains.pycharm", "com.jetbrains.pycharm.ce",
+    "com.anthropic.claudefordesktop",
+}
+QUIT_LOG = DATA_DIR / "quit_log.json"
+
+
+def app_memory():
+    # Hide Mac Clean itself and Python (runs Mac Clean's server and your scripts, not an app to quit).
+    apps = [a for a in running_apps() if a["bundle_id"] != "local.macclean.menu"
+            and not a["bundle_id"].startswith("org.python.") and a["name"] != "Python"]
+    apps.sort(key=lambda a: a["mem"], reverse=True)
+    apps = apps[:20]
+    for a in apps:
+        a["id"] = uuid.uuid4().hex[:12]
+        a["security"] = is_security(a["name"] + " " + a["bundle_id"])
+        a["terminal"] = (a["bundle_id"].lower() in TERMINAL_APPS or
+                         any(w in (a["name"] + " " + a["bundle_id"]).lower()
+                             for w in ("cmux", "claude", "terminal", "iterm", "warp", "ghostty", "kitty", "alacritty")))
+        QUIT_INDEX[a["id"]] = a
+    return apps
+
+
+def quit_app(app_id):
+    a = QUIT_INDEX.get(app_id)
+    if not a:
+        return {"ok": False, "error": "Unknown app, refresh the list"}
+    if a.get("security"):
+        return {"ok": False, "error": "Company security tool, not quit"}
+    if a.get("terminal"):
+        return {"ok": False, "error": "Terminal / editor app: quitting it closes all your terminals. Quit it yourself if you really mean to."}
+    log = load_json(QUIT_LOG, [])
+    log.append({"time": time.time(), "name": a["name"], "bundle_id": a["bundle_id"], "mem": a["mem"]})
+    save_json(QUIT_LOG, log[-200:])
+    bid, name = a["bundle_id"], a["name"]
+    if bid and re.fullmatch(r"[A-Za-z0-9.\-_]+", bid):
+        target = f'application id "{bid}"'
+    elif re.fullmatch(r"[A-Za-z0-9 .\-_()]+", name):
+        target = f'application "{name}"'
+    else:
+        return {"ok": False, "error": "Unusual app name, quit it yourself"}
+    r = subprocess.run(["osascript", "-e", f"tell {target} to quit"], capture_output=True, text=True, timeout=30)
+    time.sleep(1.5)
+    still = any(x["bundle"] == a["bundle"] for x in running_apps())
+    return {"ok": r.returncode == 0 and not still, "still_running": still,
+            "error": (r.stderr.strip()[:200] if r.returncode else ("App asked to stay open (unsaved work?)" if still else ""))}
+
+
+# ------------------------------------------------------------------ scan ---
+
+def _item(path, note="", selected=True, extra=None, risky=False):
+    d = {"path": str(path), "name": Path(path).name, "note": note, "selected": selected, "risky": risky}
+    if extra:
+        d.update(extra)
+    return d
+
+
+def scan_caches(_params):
+    items = []
+    for p in _children(HOME / "Library" / "Caches"):
+        if p.name == "ms-playwright":
+            continue  # handled smartly under Developer Caches
+        if p.name in CACHE_NOTES:
+            items.append(_item(p, CACHE_NOTES[p.name], selected=False, risky=True))
+        elif p.name.startswith("com.apple."):
+            items.append(_item(p, "Apple cache: macOS rebuilds it; some are locked by the system", selected=False, risky=True))
+        else:
+            items.append(_item(p, "App cache, rebuilt automatically (quit the app first)"))
+    return items
+
+
+def scan_logs(_params):
+    return [_item(p, "Log files") for p in _children(HOME / "Library" / "Logs")]
+
+
+def _site_packages_browsers(venv):
+    return glob.glob(str(venv / "lib" / "python*" / "site-packages" / "playwright" / "driver" / "package" / "browsers.json"))
+
+
+def playwright_in_use():
+    """Browser folders (e.g. chromium-1208) that some installed Playwright still needs."""
+    files = set()
+    roots = [HOME / "Desktop", HOME / "Documents", HOME / "Projects", HOME / "Developer", HOME / "code", HOME / "Downloads"]
+    deadline = time.time() + 40
+    for root in roots:
+        if not root.is_dir():
+            continue
+        base = len(root.parts)
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if time.time() > deadline:
+                break
+            d = Path(dirpath)
+            if "pyvenv.cfg" in filenames:
+                files.update(_site_packages_browsers(d))
+                dirnames[:] = []
+                continue
+            if d.name == "node_modules":
+                files.update(glob.glob(str(d / "playwright-core" / "browsers.json")))
+                files.update(glob.glob(str(d / ".pnpm" / "playwright-core@*" / "node_modules" / "playwright-core" / "browsers.json")))
+                dirnames[:] = []
+                continue
+            dirnames[:] = [n for n in dirnames if n not in (".git", "Library", ".Trash") and
+                           (n == "node_modules" or not n.startswith(".") or n in (".venv", ".env"))
+                           and len(d.parts) - base < 7]
+    patterns = [
+        HOME / "Library/Python/*/lib/python/site-packages/playwright/driver/package/browsers.json",
+        "/opt/homebrew/lib/python3*/site-packages/playwright/driver/package/browsers.json",
+        "/usr/local/lib/python3*/site-packages/playwright/driver/package/browsers.json",
+        "/Library/Frameworks/Python.framework/Versions/*/lib/python*/site-packages/playwright/driver/package/browsers.json",
+        HOME / ".pyenv/versions/*/lib/python*/site-packages/playwright/driver/package/browsers.json",
+        HOME / "*conda*/lib/python*/site-packages/playwright/driver/package/browsers.json",
+        HOME / "opt/*conda*/lib/python*/site-packages/playwright/driver/package/browsers.json",
+        HOME / ".npm/_npx/*/node_modules/playwright-core/browsers.json",
+        "/opt/homebrew/lib/node_modules/*/node_modules/playwright-core/browsers.json",
+        "/opt/homebrew/lib/node_modules/playwright-core/browsers.json",
+        "/usr/local/lib/node_modules/*/node_modules/playwright-core/browsers.json",
+    ]
+    for pat in patterns:
+        files.update(glob.glob(str(pat)))
+    used = set()
+    for f in files:
+        try:
+            data = json.loads(Path(f).read_text())
+        except (OSError, ValueError):
+            continue
+        for b in data.get("browsers", []):
+            if b.get("name") and b.get("revision"):
+                used.add(f'{b["name"].replace("-", "_")}-{b["revision"]}')
+    return used, len(files)
+
+
+def scan_dev(_params):
+    c = []
+    as_ = HOME / "Library" / "Application Support"
+    known = [
+        (HOME / ".npm" / "_cacache", "npm download cache", True, False),
+        (HOME / ".npm" / "_logs", "npm logs", True, False),
+        (HOME / "Library" / "Caches" / "pip", "pip download cache", True, False),
+        (HOME / ".cache" / "pip", "pip download cache", True, False),
+        (HOME / "Library" / "pnpm" / "store", "pnpm store", True, False),
+        (HOME / ".yarn" / "berry" / "cache", "Yarn cache", True, False),
+        (HOME / "Library" / "Caches" / "Homebrew", "Homebrew downloads (same as `brew cleanup`)", True, False),
+        (HOME / "Library" / "Developer" / "Xcode" / "DerivedData", "Xcode build data", True, False),
+        (HOME / "Library" / "Developer" / "CoreSimulator" / "Caches", "Simulator caches", True, False),
+        (HOME / "Library" / "Developer" / "Xcode" / "Archives", "Xcode archives (keep if you ship builds)", False, True),
+        (HOME / ".m2" / "repository", "Maven jars (re-download on next build)", False, True),
+        (HOME / ".gradle" / "caches", "Gradle caches (re-download on next build)", False, True),
+        (as_ / "Code" / "Cache", "VS Code cache", True, False),
+        (as_ / "Code" / "CachedData", "VS Code cached data", True, False),
+        (as_ / "Code" / "CachedExtensionVSIXs", "VS Code extension installers", True, False),
+        (as_ / "Cursor" / "Cache", "Cursor cache", True, False),
+        (as_ / "Cursor" / "CachedData", "Cursor cached data", True, False),
+    ]
+    seen = set()
+    for path, note, sel, risky in known:
+        if path.exists() and str(path) not in seen:
+            seen.add(str(path))
+            c.append(_item(path, note, sel, risky=risky))
+    for p in _children(HOME / ".cache"):
+        if str(p) not in seen:
+            c.append(_item(p, "Tool cache in ~/.cache (re-downloads when needed)", selected=False, risky=True))
+    # Playwright: keep every browser version an installed Playwright still uses; offer the rest.
+    pw = HOME / "Library" / "Caches" / "ms-playwright"
+    kids = [k for k in _children(pw) if not k.name.startswith(".")]
+    if kids:
+        used, found = playwright_in_use()
+        for k in kids:
+            if k.name in used:
+                continue
+            if found:
+                c.append(_item(k, "Old Playwright browser: none of your installed Playwright versions use it", True))
+            else:
+                c.append(_item(k, "Playwright browser (couldn't find which versions your projects use)", False, risky=True))
+    return c
+
+
+ENV_NAMES = {"venv", ".venv", "ven", "env", ".env"}
+
+
+def scan_envs(_params):
+    """Python virtualenvs and node_modules in project folders (not protected ones)."""
+    roots = [HOME / "Desktop", HOME / "Documents", HOME / "Projects", HOME / "Developer", HOME / "code"]
+    found = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        base_depth = len(root.parts)
+        for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+            d = Path(dirpath)
+            if inside_protected(d):
+                dirnames[:] = []
+                continue
+            keep = []
+            for name in dirnames:
+                full = d / name
+                if full.is_symlink():
+                    continue
+                if name == "node_modules" and (d / "package.json").exists():
+                    found.append(_item(full, f"node_modules of {d.name} (rebuild: npm install)", False,
+                                       {"age_days": _age_days(d)}))
+                elif name in ENV_NAMES and (full / "pyvenv.cfg").exists():
+                    found.append(_item(full, f"Python env of {d.name} (rebuild: pip install -r requirements.txt)", False,
+                                       {"age_days": _age_days(d)}))
+                elif not name.startswith(".") and len(full.parts) - base_depth < 5:
+                    keep.append(name)
+            dirnames[:] = keep
+    return [f for f in found if not is_protected(f["path"])]
+
+
+def scan_downloads(params):
+    days = int(params.get("days", ["60"])[0])
+    items = []
+    for p in _children(HOME / "Downloads"):
+        age = _age_days(p)
+        if age is not None and age >= days:
+            items.append(_item(p, f"Not changed for {age} days", False, {"age_days": age}))
+    return items
+
+
+def _walk_files(roots, skip_names=("node_modules", ".git", ".Trash"), deadline=None):
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, files in os.walk(root, followlinks=False):
+            if deadline and time.time() > deadline:
+                return
+            d = Path(dirpath)
+            dirnames[:] = [n for n in dirnames if n not in skip_names and not (d / n).is_symlink()
+                           and not inside_protected(d / n) and not (d / n / "pyvenv.cfg").exists()
+                           and (d / n) != HOME / "Library"]
+            for f in files:
+                yield d / f
+
+
+def scan_large(params):
+    min_mb = int(params.get("min_mb", ["500"])[0])
+    limit = min_mb * 1024 * 1024
+    items = []
+    for fp in _walk_files([HOME], deadline=time.time() + 60):
+        try:
+            st = fp.lstat()
+        except OSError:
+            continue
+        if st.st_size >= limit and not fp.is_symlink():
+            items.append(_item(fp, f"Last changed {_age_days(fp)} days ago", False,
+                               {"size": st.st_blocks * 512, "age_days": _age_days(fp)}))
+    return items
+
+
+def _hash(path, limit=None):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            remaining = limit
+            while True:
+                chunk = f.read(1024 * 1024 if remaining is None else min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                h.update(chunk)
+                if remaining is not None:
+                    remaining -= len(chunk)
+                    if remaining <= 0:
+                        break
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def scan_dups(params):
+    """Identical files (same size + same SHA-256) in Downloads, Documents and Desktop."""
+    min_mb = float(params.get("min_mb", ["1"])[0])
+    roots = [HOME / "Downloads", HOME / "Documents", HOME / "Desktop"]
+    by_size, inodes = {}, set()
+    for fp in _walk_files(roots, deadline=time.time() + 90):
+        try:
+            st = fp.lstat()
+        except OSError:
+            continue
+        if not os.path.isfile(fp) or fp.is_symlink() or st.st_size < min_mb * 1024 * 1024:
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in inodes:
+            continue  # hard link to a file already seen: not a real duplicate
+        inodes.add(key)
+        by_size.setdefault(st.st_size, []).append((fp, st))
+    items = []
+    for size, files in by_size.items():
+        if len(files) < 2:
+            continue
+        by_head = {}
+        for fp, st in files:
+            by_head.setdefault(_hash(fp, 256 * 1024), []).append((fp, st))
+        for head, group in by_head.items():
+            if head is None or len(group) < 2:
+                continue
+            by_full = {}
+            for fp, st in group:
+                by_full.setdefault(_hash(fp), []).append((fp, st))
+            for full, same in by_full.items():
+                if full is None or len(same) < 2:
+                    continue
+                same.sort(key=lambda x: (x[1].st_mtime, len(str(x[0]))))
+                keep = same[0][0]
+                gid = full[:10]
+                for n, (fp, st) in enumerate(same):
+                    if n == 0:
+                        items.append(_item(fp, "Keep: oldest copy", False,
+                                           {"size": st.st_blocks * 512, "group": gid, "keep": True}))
+                    else:
+                        items.append(_item(fp, f"Duplicate of {keep}", True,
+                                           {"size": st.st_blocks * 512, "group": gid}))
+    return items
+
+
+CATEGORIES = {
+    "caches":    {"title": "User Caches", "fn": scan_caches},
+    "logs":      {"title": "Logs", "fn": scan_logs},
+    "dev":       {"title": "Developer Caches", "fn": scan_dev},
+    "envs":      {"title": "Old Project Envs", "fn": scan_envs},
+    "downloads": {"title": "Old Downloads", "fn": scan_downloads},
+    "large":     {"title": "Large Files", "fn": scan_large},
+    "dups":      {"title": "Duplicates", "fn": scan_dups},
+}
+
+SCAN = {}          # category -> {"status", "items", "total", "finished"}
+
+
+def run_scan(cat, params):
+    with _scan_lock:
+        if SCAN.get(cat, {}).get("status") == "scanning":
+            return
+        SCAN[cat] = {"status": "scanning", "items": [], "total": 0, "started": time.time()}
+    try:
+        raw = [i for i in CATEGORIES[cat]["fn"](params) if not is_protected(i["path"])]
+        need = [i for i in raw if "size" not in i]
+        for i, size in zip(need, _pool.map(lambda x: du_bytes(x["path"]), need)):
+            i["size"] = size
+        raw = [i for i in raw if i["size"] > 0]
+        if cat == "dups":
+            totals = {}
+            for i in raw:
+                totals[i["group"]] = totals.get(i["group"], 0) + (0 if i.get("keep") else i["size"])
+            raw.sort(key=lambda i: (-totals[i["group"]], i["group"], not i.get("keep")))
+        else:
+            raw.sort(key=lambda i: i["size"], reverse=True)
+        with _scan_lock:
+            for i in raw:
+                i["id"] = uuid.uuid4().hex[:12]
+                ITEM_INDEX[i["id"]] = i["path"]
+            total = sum(i["size"] for i in raw if not i.get("keep"))
+            SCAN[cat] = {"status": "done", "items": raw, "total": total, "finished": time.time()}
+    except Exception as e:  # report, never crash the server
+        with _scan_lock:
+            SCAN[cat] = {"status": "error", "error": str(e), "items": [], "total": 0}
+
+
+# ------------------------------------------------------------- space lens ---
+
+def lens_path(raw):
+    p = Path(os.path.realpath(os.path.expanduser(raw or str(HOME))))
+    if p != HOME and HOME not in p.parents:
+        raise ValueError("Space Lens only maps your home folder")
+    if not p.is_dir():
+        raise ValueError("Not a folder")
+    return p
+
+
+def lens_scan(path):
+    kids = _children(path)
+    sizes = list(_pool.map(du_bytes, kids))
+    items = []
+    for k, s in zip(kids, sizes):
+        prot = is_protected(k)
+        items.append({"id": None if prot else register(k), "name": k.name, "path": str(k), "size": s,
+                      "dir": k.is_dir() and not k.is_symlink(), "protected": prot})
+    items.sort(key=lambda i: i["size"], reverse=True)
+    return {"path": str(path), "parent": str(path.parent) if path != HOME else None,
+            "items": items, "total": sum(i["size"] for i in items)}
+
+
+# ------------------------------------------------------------- uninstaller ---
+
+def _last_used(app):
+    out = _run(["mdls", "-raw", "-name", "kMDItemLastUsedDate", str(app)])
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", out.strip())
+    return m.group(1) if m else None
+
+
+APP_INDEX = {}
+
+
+def installed_apps():
+    apps = []
+    for folder in APP_FOLDERS:
+        for app in _children(folder):
+            if app.suffix != ".app" or app.is_symlink():
+                continue
+            bid = _bundle_id(app)
+            if bid.startswith("com.apple."):
+                continue
+            apps.append({"path": str(app), "name": app.stem, "bundle_id": bid,
+                         "locked": is_security(app.name + " " + bid)})
+    sizes = list(_pool.map(lambda a: du_bytes(a["path"]), apps))
+    used = list(_pool.map(lambda a: _last_used(a["path"]), apps))
+    running = {a["bundle"] for a in running_apps()}
+    for a, s, u in zip(apps, sizes, used):
+        a["size"], a["last_used"], a["running"] = s, u, a["path"] in running
+        a["id"] = uuid.uuid4().hex[:12]
+        APP_INDEX[a["id"]] = a
+    apps.sort(key=lambda a: a["size"], reverse=True)
+    return apps
+
+
+def leftovers(app_id):
+    a = APP_INDEX.get(app_id)
+    if not a:
+        raise ValueError("Unknown app, refresh the list")
+    if a["locked"]:
+        raise ValueError("Company security / IT tool: not removable here")
+    L = HOME / "Library"
+    bid, name = a["bundle_id"], a["name"]
+    cands = []
+    if name:
+        cands += [L / "Application Support" / name, L / "Caches" / name, L / "Logs" / name]
+    if bid:
+        cands += [L / "Application Support" / bid, L / "Caches" / bid, L / "Logs" / bid,
+                  L / "Preferences" / f"{bid}.plist", L / "Containers" / bid, L / "Application Scripts" / bid,
+                  L / "Saved Application State" / f"{bid}.savedState", L / "HTTPStorages" / bid,
+                  L / "HTTPStorages" / f"{bid}.binarycookies", L / "WebKit" / bid,
+                  L / "Cookies" / f"{bid}.binarycookies"]
+        for pat in (L / "Preferences" / "ByHost" / f"{bid}.*.plist", L / "LaunchAgents" / f"{bid}*.plist",
+                    L / "Group Containers" / f"*.{bid}", L / "Caches" / f"{bid}.*"):
+            cands += [Path(p) for p in glob.glob(str(pat))]
+    items, seen = [], set()
+    app_item = {"id": register(a["path"]), "path": a["path"], "name": Path(a["path"]).name,
+                "size": a["size"], "note": "The app", "selected": True}
+    items.append(app_item)
+    for p in cands:
+        if str(p) in seen or not os.path.lexists(p) or is_protected(p):
+            continue
+        seen.add(str(p))
+        items.append({"id": register(p), "path": str(p), "name": p.name, "size": du_bytes(p),
+                      "note": "Leftover in " + str(p.parent).replace(str(HOME), "~"), "selected": True})
+    return {"app": a, "items": items}
+
+
+# ---------------------------------------------------------- startup items ---
+
+STARTUP_INDEX = {}
+
+
+def _launchctl_disabled():
+    out = _run(["launchctl", "print-disabled", f"gui/{UID}"])
+    d = {}
+    for m in re.finditer(r'"([^"]+)" => (disabled|enabled|true|false)', out):
+        d[m.group(1)] = m.group(2) in ("disabled", "true")
+    return d
+
+
+def login_items():
+    script = ('set out to ""\ntell application "System Events"\nrepeat with li in login items\n'
+              'set out to out & (name of li) & tab & (path of li) & linefeed\nend repeat\nend tell\nreturn out')
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        return None, r.stderr.strip()[:200]
+    items = []
+    for line in r.stdout.splitlines():
+        if "\t" in line:
+            name, path = line.split("\t", 1)
+            path = "" if path == "missing value" else path
+            items.append({"name": name, "path": path, "security": is_security(name + " " + path)})
+    return items, ""
+
+
+def startup_items():
+    disabled = _launchctl_disabled()
+    loaded = set()
+    for line in _run(["launchctl", "list"]).splitlines()[1:]:
+        cols = line.split("\t")
+        if len(cols) == 3:
+            loaded.add(cols[2])
+    groups = {"user": [], "system": []}
+    for scope, folder in (("user", HOME / "Library" / "LaunchAgents"),
+                          ("system", Path("/Library/LaunchAgents")), ("system", Path("/Library/LaunchDaemons"))):
+        for f in sorted(folder.glob("*.plist")):
+            try:
+                pl = plistlib.loads(f.read_bytes())
+            except Exception:
+                pl = {}
+            label = pl.get("Label") or f.stem
+            prog = pl.get("Program") or (pl.get("ProgramArguments") or [""])[0]
+            item = {"id": uuid.uuid4().hex[:12], "label": label, "program": prog, "plist": str(f),
+                    "kind": "Daemon" if "Daemons" in str(folder) else "Agent",
+                    "enabled": not disabled.get(label, False) and not pl.get("Disabled", False),
+                    "loaded": label in loaded, "security": is_security(label + " " + prog)}
+            STARTUP_INDEX[item["id"]] = item
+            groups[scope].append(item)
+    logins, err = login_items()
+    for li in logins or []:
+        li["id"] = uuid.uuid4().hex[:12]
+        STARTUP_INDEX[li["id"]] = dict(li, kind="Login item")
+    return {"login": logins, "login_error": err, "user": groups["user"], "system": groups["system"]}
+
+
+def toggle_agent(item_id, enable):
+    it = STARTUP_INDEX.get(item_id)
+    if not it or it.get("kind") != "Agent" or not it["plist"].startswith(str(HOME / "Library" / "LaunchAgents")):
+        return {"ok": False, "error": "Only your own launch agents can be changed here"}
+    if it["security"]:
+        return {"ok": False, "error": "Company security / IT tool: left alone"}
+    label = it["label"]
+    if not re.fullmatch(r"[A-Za-z0-9.\-_]+", label):
+        return {"ok": False, "error": "Unusual label, change it yourself"}
+    if enable:
+        r = subprocess.run(["launchctl", "enable", f"gui/{UID}/{label}"], capture_output=True, text=True)
+        subprocess.run(["launchctl", "bootstrap", f"gui/{UID}", it["plist"]], capture_output=True, text=True)
+    else:
+        r = subprocess.run(["launchctl", "disable", f"gui/{UID}/{label}"], capture_output=True, text=True)
+        subprocess.run(["launchctl", "bootout", f"gui/{UID}/{label}"], capture_output=True, text=True)
+    it["enabled"] = enable
+    return {"ok": r.returncode == 0, "error": r.stderr.strip()[:200]}
+
+
+def remove_login_item(item_id):
+    it = STARTUP_INDEX.get(item_id)
+    if not it or it.get("kind") != "Login item":
+        return {"ok": False, "error": "Unknown login item, refresh"}
+    if it["security"]:
+        return {"ok": False, "error": "Company security / IT tool: left alone"}
+    name = it["name"]
+    if '"' in name or "\\" in name:
+        return {"ok": False, "error": "Unusual name, remove it in System Settings"}
+    r = subprocess.run(["osascript", "-e", f'tell application "System Events" to delete login item "{name}"'],
+                       capture_output=True, text=True, timeout=20)
+    return {"ok": r.returncode == 0, "error": r.stderr.strip()[:200]}
+
+
+# ----------------------------------------------------------------- clean ---
+
+def load_history():
+    return load_json(HISTORY_FILE, [])
+
+
+_hist_lock = threading.Lock()
+
+
+def _as_str(s):
+    """Escape text for an AppleScript string literal."""
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _admin_take_ownership(app_path):
+    """Show the standard macOS admin dialog (password / Touch ID) to make a system-owned app yours,
+    so it can then be moved to the Trash like any other file. Mac Clean never sees the password."""
+    user = os.environ.get("USER") or HOME.name
+    script = ('do shell script "/usr/sbin/chown -R " & quoted form of "%s" & " " & quoted form of "%s" '
+              'with prompt "Mac Clean needs your admin password to move %s to the Trash." '
+              'with administrator privileges') % (_as_str(user), _as_str(app_path), _as_str(Path(app_path).name))
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        return "Cancelled" if "-128" in r.stderr else (r.stderr.strip()[:200] or "Admin step failed")
+    return ""
+
+
+def clean(ids, auto=False):
+    moved, failed = [], []
+    for item_id in ids:
+        with _scan_lock:
+            path = ITEM_INDEX.get(item_id)
+        if not path:
+            failed.append({"id": item_id, "error": "Not from a scan, refused"})
+            continue
+        if is_protected(path):
+            failed.append({"id": item_id, "path": path, "error": "Protected, refused"})
+            continue
+        if not os.path.lexists(path):
+            failed.append({"id": item_id, "path": path, "error": "Already gone"})
+            continue
+        size = du_bytes(path)
+        r = subprocess.run([TRASH_BIN, path], capture_output=True, text=True, timeout=900)
+        p = _norm(path)
+        if os.path.lexists(path) and not auto and p.suffix == ".app" and p.parent == Path("/Applications"):
+            # System-owned app (installed by a .pkg or the App Store): ask for admin rights the macOS way, then retry.
+            admin_err = _admin_take_ownership(str(p))
+            if admin_err:
+                failed.append({"id": item_id, "path": path, "error": admin_err})
+                continue
+            r = subprocess.run([TRASH_BIN, path], capture_output=True, text=True, timeout=900)
+        if r.returncode == 0 and not os.path.lexists(path):
+            moved.append({"id": item_id, "path": path, "size": size})
+            with _scan_lock:
+                ITEM_INDEX.pop(item_id, None)
+        else:
+            err = (r.stderr or r.stdout or "Could not move to Trash").strip()[:200]
+            if path.startswith("/Applications/"):
+                err += " (if macOS blocked it, allow Mac Clean Menu under System Settings > Privacy & Security > App Management)"
+            failed.append({"id": item_id, "path": path, "error": err})
+    if moved:
+        with _hist_lock:
+            h = load_history()
+            h.append({"time": time.time(), "freed": sum(m["size"] for m in moved), "auto": auto,
+                      "items": [{"path": m["path"], "size": m["size"]} for m in moved]})
+            save_json(HISTORY_FILE, h[-300:])
+        with _scan_lock:
+            gone = {m["id"] for m in moved}
+            for s in SCAN.values():
+                s["items"] = [i for i in s.get("items", []) if i["id"] not in gone]
+                s["total"] = sum(i["size"] for i in s["items"] if not i.get("keep"))
+    return {"moved": moved, "failed": failed, "freed": sum(m["size"] for m in moved)}
+
+
+# ------------------------------------------------------------------ trash ---
+
+_trash_count = {"value": None, "at": 0, "busy": False}
+
+
+def _refresh_trash_count():
+    # Asking Finder can wait on a one-time macOS permission prompt, so it never runs in a request.
+    out = _run(["osascript", "-e", 'tell application "Finder" to count items of trash'], timeout=120).strip()
+    with _stats_lock:
+        if out.isdigit():
+            _trash_count["value"] = int(out)
+        _trash_count.update(at=time.time(), busy=False)
+
+
+def trash_info(fresh=False, want_count=False):
+    # The item count asks Finder (one-time macOS "control Finder" prompt), so only do it when the
+    # Trash page asks for it; the widget and dashboard only need Mac Clean's own history.
+    with _stats_lock:
+        stale = fresh or time.time() - _trash_count["at"] > 20
+        if (want_count or fresh) and stale and not _trash_count["busy"]:
+            _trash_count["busy"] = True
+            threading.Thread(target=_refresh_trash_count, daemon=True).start()
+        count = _trash_count["value"]
+    since = load_settings()["last_trash_empty"]
+    moved = sum(h["freed"] for h in load_history() if h["time"] > since)
+    return {"count": count, "moved_by_us": moved, "last_empty": since or None}
+
+
+def empty_trash():
+    before = disk_stats()["free"]
+    r = subprocess.run(["osascript", "-e", 'with timeout of 900 seconds\ntell application "Finder" to empty trash\nend timeout'],
+                       capture_output=True, text=True, timeout=960)
+    if r.returncode != 0:
+        return {"ok": False, "error": r.stderr.strip()[:200] or "Finder could not empty the Trash"}
+    update_settings(last_trash_empty=time.time())
+    trash_info(fresh=True)
+    time.sleep(1)
+    return {"ok": True, "freed": max(0, disk_stats()["free"] - before)}
+
+
+# --------------------------------------------------- auto-clean + history ---
+
+def _running_names():
+    names = set()
+    for a in running_apps():
+        names.add(a["name"].lower())
+        if a["bundle_id"]:
+            names.add(a["bundle_id"].lower())
+    return names
+
+
+def autoclean_run():
+    """Safe auto-clean: pre-selected, non-risky caches/logs/dev items of apps that aren't running."""
+    for cat in ("caches", "logs", "dev"):
+        run_scan(cat, {})
+    running = _running_names()
+    ids = []
+    with _scan_lock:
+        for cat in ("caches", "logs", "dev"):
+            for i in SCAN.get(cat, {}).get("items", []):
+                n = i["name"].lower()
+                busy = n in running or any(n and (n in r or r in n) for r in running if len(r) > 3)
+                if i["selected"] and not i.get("risky") and not busy:
+                    ids.append(i["id"])
+    res = clean(ids, auto=True)
+    update_settings(last_autoclean=time.time())
+    if res["freed"] > 0:
+        notify("Mac Clean", f"Auto-clean moved {res['freed'] / 1e9:.1f} GB of caches and logs to the Trash.")
+    return res
+
+
+def record_disk():
+    h = load_json(DISK_HISTORY_FILE, [])
+    d = disk_stats()
+    h.append({"t": int(time.time()), "free": d["free"], "total": d["total"]})
+    cutoff = time.time() - 90 * 86400
+    save_json(DISK_HISTORY_FILE, [x for x in h if x["t"] >= cutoff])
+
+
+def background_loop():
+    last_disk = 0
+    while True:
+        try:
+            if time.time() - last_disk >= 3600:
+                record_disk()
+                last_disk = time.time()
+            s = load_settings()
+            if s["autoclean"] and time.time() - s["last_autoclean"] >= s["autoclean_days"] * 86400:
+                autoclean_run()
+        except Exception:
+            pass
+        time.sleep(60)
+
+
+# ------------------------------------------------------------------- http ---
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MacCleanLocal"
+
+    def log_message(self, *_a):
+        pass
+
+    def _host_ok(self):
+        return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _api_ok(self):
+        return self._host_ok() and secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._send(403, {"error": "bad host"})
+        url = urlparse(self.path)
+        pages = {"/": "index.html", "/index.html": "index.html", "/widget": "widget.html"}
+        if url.path in pages:
+            html = (WEB_DIR / pages[url.path]).read_text().replace("__TOKEN__", TOKEN)
+            return self._send(200, html.encode(), "text/html; charset=utf-8")
+        if url.path in ("/app.js", "/style.css", "/widget.js", "/widget.css"):
+            ctype = "text/javascript" if url.path.endswith(".js") else "text/css"
+            return self._send(200, (WEB_DIR / url.path[1:]).read_bytes(), ctype + "; charset=utf-8")
+        if not url.path.startswith("/api/"):
+            return self._send(404, {"error": "not found"})
+        if not self._api_ok():
+            return self._send(403, {"error": "bad token"})
+        q = parse_qs(url.query)
+        arg = lambda k, d="": q.get(k, [d])[0]
+        try:
+            return self._get(url.path, q, arg)
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
+
+    def _get(self, path, q, arg):
+        if path == "/api/stats":
+            return self._send(200, all_stats())
+        if path == "/api/scan":
+            cat = arg("cat")
+            if cat not in CATEGORIES:
+                raise ValueError("unknown category")
+            if arg("start", "0") == "1":
+                threading.Thread(target=run_scan, args=(cat, q), daemon=True).start()
+                time.sleep(0.05)
+            with _scan_lock:
+                return self._send(200, SCAN.get(cat, {"status": "idle", "items": [], "total": 0}))
+        if path == "/api/history":
+            return self._send(200, list(reversed(load_history())))
+        if path == "/api/trash":
+            return self._send(200, trash_info(want_count=arg("count") == "1"))
+        if path == "/api/apps/memory":
+            return self._send(200, app_memory())
+        if path == "/api/apps/installed":
+            start_job("apps", installed_apps, force=arg("start") == "1", max_age=600)
+            return self._send(200, job_state("apps"))
+        if path == "/api/apps/leftovers":
+            return self._send(200, leftovers(arg("id")))
+        if path == "/api/startup":
+            return self._send(200, startup_items())
+        if path == "/api/lens":
+            p = lens_path(arg("path"))
+            start_job("lens:" + str(p), lambda: lens_scan(p), force=arg("start") == "1", max_age=900)
+            return self._send(200, dict(job_state("lens:" + str(p)), path=str(p)))
+        if path == "/api/disk-history":
+            return self._send(200, load_json(DISK_HISTORY_FILE, []))
+        if path == "/api/settings":
+            return self._send(200, load_settings())
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._api_ok():
+            return self._send(403, {"error": "forbidden"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0) or 0)) or b"{}")
+        except ValueError:
+            return self._send(400, {"error": "bad json"})
+        path = urlparse(self.path).path
+        if path == "/api/clean":
+            ids = body.get("ids", [])
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                return self._send(400, {"error": "ids must be a list"})
+            return self._send(200, clean(ids))
+        if path == "/api/reveal":
+            with _scan_lock:
+                p = ITEM_INDEX.get(body.get("id", ""))
+            if p and os.path.lexists(p):
+                subprocess.run(["open", "-R", p])
+            return self._send(200, {"ok": bool(p)})
+        if path == "/api/trash/open":
+            _run(["osascript", "-e", 'tell application "Finder"\nopen trash\nactivate\nend tell'], timeout=15)
+            return self._send(200, {"ok": True})
+        if path == "/api/trash/empty":
+            if body.get("confirm") is not True:
+                return self._send(400, {"error": "confirm required"})
+            return self._send(200, empty_trash())
+        if path == "/api/apps/quit":
+            return self._send(200, quit_app(str(body.get("id", ""))))
+        if path == "/api/startup/toggle":
+            return self._send(200, toggle_agent(str(body.get("id", "")), bool(body.get("enable"))))
+        if path == "/api/startup/remove-login":
+            return self._send(200, remove_login_item(str(body.get("id", ""))))
+        if path == "/api/settings":
+            kw = {}
+            if "autoclean" in body:
+                kw["autoclean"] = bool(body["autoclean"])
+            if body.get("autoclean_days") in (1, 7, 14, 30):
+                kw["autoclean_days"] = body["autoclean_days"]
+            return self._send(200, update_settings(**kw))
+        if path == "/api/autoclean/run":
+            return self._send(200, autoclean_run())
+        return self._send(404, {"error": "not found"})
+
+
+def main():
+    if not os.path.exists(TRASH_BIN):
+        raise SystemExit("/usr/bin/trash not found (needs macOS 15 or later).")
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=background_loop, daemon=True).start()
+    url = f"http://127.0.0.1:{PORT}/"
+    print(f"Mac Clean Local running at {url}  (Ctrl+C to stop)")
+    if os.environ.get("MAC_CLEAN_NO_BROWSER") != "1":
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
