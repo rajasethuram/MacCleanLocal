@@ -3,15 +3,28 @@
 A free Mac cleaner with a web dashboard and a menu-bar widget. It runs only on your Mac, makes no internet
 requests, collects no data, and never deletes anything: cleaned files go to the Trash so you can put them back.
 
-## Install with your AI assistant (easiest)
+Needs macOS 15 (Sequoia) or newer. Pick any one of the three ways below.
+
+## Way 1: Download and double-click (no Terminal, no AI)
+1. On this page click the green **Code** button, then **Download ZIP**.
+2. Open your **Downloads** folder and double-click `MacCleanLocal-main.zip` to unzip it.
+3. Open the `MacCleanLocal-main` folder and double-click **`Install Mac Clean.command`**.
+4. macOS will say *"Apple could not verify…"*: click **Done**. Then open **System Settings → Privacy & Security**,
+   scroll down, click **Open Anyway** next to "Install Mac Clean.command", and confirm with your Mac password or Touch ID.
+   (This appears because the app is free and not sold through Apple. It is asked only once.)
+5. A Terminal window opens and installs everything. If a window asks to install **Command Line Tools**,
+   click **Install**, wait until it finishes (5–15 min), then double-click `Install Mac Clean.command` again.
+6. Answer **y** when asked "Start Mac Clean automatically when you log in?" so it is always in your menu bar.
+
+## Way 2: Ask your AI assistant
 Open Claude Code (or another coding assistant) and paste:
 
 > Install Mac Clean Local on my Mac from https://github.com/rajasethuram/MacCleanLocal — follow AGENTS.md in that repo.
 
 It downloads the code, runs the installer and tells you what to click. Steps it follows: [AGENTS.md](AGENTS.md).
 
-## Install yourself (macOS 15 Sequoia or newer)
-Open **Terminal** and paste:
+## Way 3: One Terminal command
+Open **Terminal** (Spotlight: ⌘ Space, type Terminal) and paste:
 ```bash
 mkdir -p ~/Downloads/MacCleanLocal-src
 curl -fsSL https://github.com/rajasethuram/MacCleanLocal/archive/refs/heads/main.tar.gz \
@@ -23,8 +36,28 @@ bash ~/Downloads/MacCleanLocal-src/install.sh
 - Look for the **✦** icon with a CPU % in the menu bar (top right).
 - No admin password, Homebrew, pip or Node needed. Uses the Python and Swift that come with Apple's Command Line Tools.
 
-**Update:** run the same commands again. Your settings and history are kept.
+**Update:** repeat the same way you installed. Your settings and history are kept.
 **Uninstall:** `bash ~/Applications/MacCleanLocal/uninstall.sh`
+
+**Work / company Mac?** If your IT department blocks apps that are not from the App Store or a known developer,
+the "Open Anyway" button may be missing. Ask IT to allow it, or install on a personal Mac.
+
+## What you will see in the menu bar
+After installing, an icon appears at the top right of your screen, next to Wi-Fi and the clock:
+
+```
+✦ 23%        normal: ✦ is Mac Clean, 23% is your CPU use right now (updates every 3 seconds)
+✦ ⚠︎ 57%      warning: your disk is almost full (under 10% free) or memory swap is over 90% full
+```
+- **Hover** over it to see which problem it is ("disk almost full" or "memory pressure high").
+- **Click** it to open the widget: CPU, memory, disk and battery rings, network speed, uptime, swap,
+  one recommendation and a **Free Up Space** / **Empty Trash** button.
+- With a warning you also get a Mac notification, at most once every 6 hours.
+- If you answered **y** to "start at login", it appears by itself every time you turn on your Mac.
+  If not: open `~/Applications/MacCleanLocal/Mac Clean Menu.app`, or add it in
+  **System Settings → General → Login Items → +**.
+- Don't see it? On a MacBook with a notch the menu bar may be full: quit a few other menu-bar apps
+  or hold ⌘ and drag icons to make room.
 
 ## Permission prompts (each asked once, only when you first use that feature)
 | Feature | macOS asks for |
@@ -75,6 +108,7 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 | `web/` | Dashboard (`index.html`, `app.js`, `style.css`) and widget (`widget.*`) |
 | `menubar/MacCleanMenu.swift`, `menubar/build.sh` | Menu-bar app source; built on your Mac by the installer |
 | `install.sh`, `uninstall.sh` | Install / remove |
+| `Install Mac Clean.command` | Double-click installer (runs `install.sh`) |
 | `Mac Clean.command` | Start the server without the menu-bar app (double-click) |
 | `AGENTS.md` | Install steps for AI assistants |
 
