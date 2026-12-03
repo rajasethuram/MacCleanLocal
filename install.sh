@@ -13,16 +13,31 @@ if [ "$major" -lt 15 ]; then
   echo "Needs macOS 15 (Sequoia) or newer. This Mac has $(sw_vers -productVersion)."; exit 1
 fi
 
-if ! xcode-select -p >/dev/null 2>&1 || ! [ -x /usr/bin/swiftc ]; then
-  echo "Apple Command Line Tools are needed once (free, from Apple)."
-  echo "A window will open: click Install, wait for it to finish, then run this script again."
-  xcode-select --install || true
-  exit 1
+# Apple Command Line Tools give python3 and swiftc. If missing, ask macOS to install them and wait here,
+# so the person never has to run the installer twice.
+if ! xcode-select -p >/dev/null 2>&1; then
+  echo
+  echo ">>> Apple Command Line Tools are needed once (free, from Apple)."
+  echo ">>> A window is opening now: click  Install  then  Agree.  Leave this window open."
+  echo ">>> It takes 5-15 minutes. Installation continues by itself when it finishes."
+  xcode-select --install >/dev/null 2>&1 || true
+  waited=0
+  until xcode-select -p >/dev/null 2>&1 && [ -x "$(xcode-select -p)/usr/bin/swiftc" ]; do
+    sleep 10; waited=$((waited + 10))
+    if [ $((waited % 60)) -eq 0 ]; then echo "    still waiting for Command Line Tools… ($((waited / 60)) min)"; fi
+    if [ "$waited" -ge 3600 ]; then
+      echo "Command Line Tools did not finish within 1 hour. Install them, then run this again."; exit 1
+    fi
+  done
+  echo ">>> Command Line Tools installed."
 fi
 
 # Stop a running copy before replacing it.
-pkill -f "MacCleanLocal/Mac Clean Menu.app/Contents/MacOS/MacCleanMenu" 2>/dev/null || true
-pkill -f "MacCleanLocal/server.py" 2>/dev/null || true
+pkill -f "$DEST/Mac Clean Menu.app/Contents/MacOS/MacCleanMenu" 2>/dev/null || true
+pkill -f "$DEST/server.py" 2>/dev/null || true
+for pid in $(lsof -ti tcp:8765 -sTCP:LISTEN 2>/dev/null); do   # also one started as "python3 server.py"
+  ps -o command= -p "$pid" | grep -q "server.py" && kill "$pid" 2>/dev/null || true
+done
 sleep 1
 
 if [ "$SRC" != "$DEST" ]; then

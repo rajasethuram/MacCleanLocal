@@ -3,40 +3,39 @@
 A free Mac cleaner with a web dashboard and a menu-bar widget. It runs only on your Mac, makes no internet
 requests, collects no data, and never deletes anything: cleaned files go to the Trash so you can put them back.
 
-Needs macOS 15 (Sequoia) or newer. Pick any one of the three ways below.
+Needs macOS 15 (Sequoia) or newer.
 
-## Way 1: Download and double-click (no Terminal, no AI)
-1. On this page click the green **Code** button, then **Download ZIP**.
-2. Open your **Downloads** folder and double-click `MacCleanLocal-main.zip` to unzip it.
-3. Open the `MacCleanLocal-main` folder and double-click **`Install Mac Clean.command`**.
-4. macOS will say *"Apple could not verify…"*: click **Done**. Then open **System Settings → Privacy & Security**,
-   scroll down, click **Open Anyway** next to "Install Mac Clean.command", and confirm with your Mac password or Touch ID.
-   (This appears because the app is free and not sold through Apple. It is asked only once.)
-5. A Terminal window opens and installs everything. If a window asks to install **Command Line Tools**,
-   click **Install**, wait until it finishes (5–15 min), then double-click `Install Mac Clean.command` again.
-6. Answer **y** when asked "Start Mac Clean automatically when you log in?" so it is always in your menu bar.
+## Install: copy one line, press Enter (easiest — 2 minutes, nothing else to do)
+1. Press **⌘ Space**, type **Terminal**, press **Enter**. A window with text opens.
+2. Copy this whole line, paste it into that window (**⌘ V**), press **Enter**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/rajasethuram/MacCleanLocal/main/get.sh | bash
+```
+3. Wait. It downloads, installs, starts Mac Clean and sets it to start every time you log in.
+   - If a window pops up asking to install **Command Line Tools**: click **Install**, then **Agree**.
+     Leave Terminal open; it carries on by itself when that finishes (5–15 minutes, first time only).
+4. When it says **"Mac Clean is installed and running"**, look for **✦ 12%** at the top right of your screen. Done.
 
-## Way 2: Ask your AI assistant
-Open Claude Code (or another coding assistant) and paste:
+No "Apple could not verify" warning, no admin password, no account.
 
+## Other ways
+**Double-click (no Terminal typing):** on this page click **Code → Download ZIP**, unzip it, and double-click
+**`Install Mac Clean.command`**. macOS first says *"Apple could not verify…"*: click **Done**, open
+**System Settings → Privacy & Security**, click **Open Anyway**, confirm. (Once only; the one-line way above avoids this.)
+
+**Already downloaded it with VS Code / git clone?** In VS Code: top menu **Terminal → New Terminal**.
+In the panel that opens at the bottom, type this and press **Enter**:
+```bash
+bash install.sh
+```
+(If VS Code asks *"Do you trust the authors of the files in this folder?"*, click **Yes, I trust the authors**.)
+It installs and opens Mac Clean; answer **y** to start at login. Look for **✦** at the top right of your screen.
+Later updates: in VS Code click **Source Control → Sync** (or run `git pull`), then `bash install.sh` again.
+
+**Ask your AI assistant:** paste into Claude Code or a similar assistant:
 > Install Mac Clean Local on my Mac from https://github.com/rajasethuram/MacCleanLocal — follow AGENTS.md in that repo.
 
-It downloads the code, runs the installer and tells you what to click. Steps it follows: [AGENTS.md](AGENTS.md).
-
-## Way 3: One Terminal command
-Open **Terminal** (Spotlight: ⌘ Space, type Terminal) and paste:
-```bash
-mkdir -p ~/Downloads/MacCleanLocal-src
-curl -fsSL https://github.com/rajasethuram/MacCleanLocal/archive/refs/heads/main.tar.gz \
-  | tar -xz -C ~/Downloads/MacCleanLocal-src --strip-components=1
-bash ~/Downloads/MacCleanLocal-src/install.sh
-```
-- If a window asks to install **Command Line Tools**, click **Install**, wait until it finishes, then run the last line again.
-- It installs to `~/Applications/MacCleanLocal` and asks if it should start when you log in.
-- Look for the **✦** icon with a CPU % in the menu bar (top right).
-- No admin password, Homebrew, pip or Node needed. Uses the Python and Swift that come with Apple's Command Line Tools.
-
-**Update:** repeat the same way you installed. Your settings and history are kept.
+**Update:** run the same one line again. Your settings and history are kept.
 **Uninstall:** `bash ~/Applications/MacCleanLocal/uninstall.sh`
 
 **Work / company Mac?** If your IT department blocks apps that are not from the App Store or a known developer,
@@ -117,7 +116,7 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 |---|---|
 | "Apple could not verify…" | System Settings → Privacy & Security → **Open Anyway** (once). |
 | No **Open Anyway** button | A company Mac blocks unsigned apps. Ask IT, or use a personal Mac. |
-| "Command Line Tools are needed" | Click **Install** in the window that opens, wait, then run the installer again. |
+| "Command Line Tools are needed" | Click **Install** and **Agree** in the window that opens. Keep Terminal open: the install continues by itself. |
 | No ✦ icon in the menu bar | Open `~/Applications/MacCleanLocal/Mac Clean Menu.app`. Menu bar full (notch)? Quit other menu-bar apps. |
 | Widget empty or "Server not reachable" | Close and reopen the widget. Still empty: quit with ⏻ and open `Mac Clean Menu.app` again. |
 | Scans find nothing in Desktop / Documents / Downloads | You clicked "Don't Allow". System Settings → Privacy & Security → **Files and Folders** → turn on **Mac Clean Menu**. |
@@ -134,7 +133,8 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - **Can it delete my files?** No. It only moves items you tick to the Trash. You decide when to empty the Trash.
 - **Does it run all the time?** Only the small menu-bar app and local server (about 50–100 MB of memory together).
   Quit any time with ⏻ in the widget.
-- **How do I get updates?** Install again the same way. Settings and history are kept.
+- **How do I get updates?** Run the one-line install again. Settings and history are kept.
+- **What if Mac Clean stops?** The ✦ icon restarts its server by itself within a few seconds.
 
 ## Files
 | Path | What |
@@ -143,6 +143,7 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 | `web/` | Dashboard (`index.html`, `app.js`, `style.css`) and widget (`widget.*`) |
 | `menubar/MacCleanMenu.swift`, `menubar/build.sh` | Menu-bar app source; built on your Mac by the installer |
 | `install.sh`, `uninstall.sh` | Install / remove |
+| `get.sh` | One-line installer: downloads the latest version and runs `install.sh` |
 | `Install Mac Clean.command` | Double-click installer (runs `install.sh`) |
 | `Mac Clean.command` | Start the server without the menu-bar app (double-click) |
 | `AGENTS.md` | Install steps for AI assistants |

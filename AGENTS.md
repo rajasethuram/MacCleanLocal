@@ -10,21 +10,20 @@ It makes no internet requests, collects no data, and never deletes files (it mov
 ## Requirements
 - macOS 15 (Sequoia) or newer: check with `sw_vers -productVersion`.
 - Apple Command Line Tools (provides `/usr/bin/python3` and `swiftc`): check with `xcode-select -p`.
-  If missing, run `xcode-select --install`. A macOS window opens: **tell the person to click Install
-  and wait until it finishes** (5–15 minutes), then continue. You cannot click it for them.
+  If missing, the installer opens Apple's install window itself and waits: **tell the person to click
+  Install and Agree** (5–15 minutes). You cannot click it for them.
 - No pip packages, no Homebrew, no Node, no admin password needed to install.
 
 ## Install
 ```bash
-mkdir -p ~/Downloads/MacCleanLocal-src
-curl -fsSL https://github.com/rajasethuram/MacCleanLocal/archive/refs/heads/main.tar.gz \
-  | tar -xz -C ~/Downloads/MacCleanLocal-src --strip-components=1
-MAC_CLEAN_LOGIN_ITEM=yes bash ~/Downloads/MacCleanLocal-src/install.sh
+curl -fsSL https://raw.githubusercontent.com/rajasethuram/MacCleanLocal/main/get.sh | bash
 ```
-- Use `MAC_CLEAN_LOGIN_ITEM=no` if the person does not want it to start at login (ask them if unsure).
-- The installer copies everything to `~/Applications/MacCleanLocal`, builds the menu-bar app there
-  (~30 seconds), and opens it. The source folder in Downloads can be deleted afterwards.
-- If the installer exits saying Command Line Tools are needed: see Requirements, then run it again.
+- Set `MAC_CLEAN_LOGIN_ITEM=no` before `bash` (`… | MAC_CLEAN_LOGIN_ITEM=no bash`) if the person does not
+  want it to start at login. Default: starts at login.
+- It downloads the latest version to a temporary folder, installs to `~/Applications/MacCleanLocal`,
+  builds the menu-bar app (~30 seconds) and opens it.
+- If Command Line Tools are missing it opens Apple's install window and **waits** (up to 1 hour). Tell the
+  person to click Install and Agree. Run the command with a long timeout, or in the background, and wait.
 
 ## Verify
 ```bash
@@ -43,7 +42,7 @@ Nothing is asked at launch. macOS asks only the first time a feature needs it:
 5. Admin password: only when uninstalling an app owned by the system (e.g. installed by a .pkg).
 
 ## Update to the newest version
-Run the Install commands again. Settings and history in `~/.mac_clean_local/` are kept.
+Run the Install command again. Settings and history in `~/.mac_clean_local/` are kept.
 macOS permissions are kept unless the menu-bar app's Swift code changed.
 
 ## Uninstall

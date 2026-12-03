@@ -55,6 +55,7 @@ async function drawStats() {
   let s;
   try {
     const r = await fetch("/api/stats", { headers: { "X-Token": TOKEN } });
+    if (r.status === 403) { location.reload(); return; }  // server restarted: reload to get its new token
     if (!r.ok) throw new Error(r.status);
     s = await r.json();
   } catch (e) {

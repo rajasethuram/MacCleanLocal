@@ -143,6 +143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let self else { return }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 403 { DispatchQueue.main.async { self.token = "" }; return }
+            if code == 0 {  // server not answering (stopped or crashed): start it again and get its new token
+                DispatchQueue.main.async {
+                    self.statusItem.button?.title = " –"
+                    self.token = ""
+                    self.startServerIfNeeded()
+                }
+                return
+            }
             guard code == 200, let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { self.statusItem.button?.title = " –" }

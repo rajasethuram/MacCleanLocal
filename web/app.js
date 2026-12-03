@@ -22,6 +22,7 @@ async function api(path, opts = {}) {
     ...opts,
     headers: { "X-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) },
   });
+  if (res.status === 403) { location.reload(); throw new Error("Server restarted, reloading"); }  // new token
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).error || msg; } catch (e) { /* not json */ }
