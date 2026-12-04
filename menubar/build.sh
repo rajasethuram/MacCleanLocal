@@ -2,11 +2,17 @@
 # Builds "Mac Clean Menu.app" next to server.py. Needs Xcode Command Line Tools (swiftc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-APP="Mac Clean Menu.app"
+APP="${1:-Mac Clean Menu.app}"   # optional: output path (used to make prebuilt/)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -swift-version 5 menubar/MacCleanMenu.swift -o "$APP/Contents/MacOS/MacCleanMenu" \
-  -framework AppKit -framework WebKit
+# Universal binary (Apple Silicon + Intel), runs on macOS 14+.
+TMPB="$(mktemp -d)"
+for arch in arm64 x86_64; do
+  swiftc -O -swift-version 5 -target "$arch-apple-macos14.0" menubar/MacCleanMenu.swift \
+    -o "$TMPB/MacCleanMenu-$arch" -framework AppKit -framework WebKit
+done
+lipo -create "$TMPB/MacCleanMenu-arm64" "$TMPB/MacCleanMenu-x86_64" -output "$APP/Contents/MacOS/MacCleanMenu"
+rm -rf "$TMPB"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

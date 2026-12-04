@@ -1,6 +1,7 @@
-# Built on each Mac by install.sh (menubar/build.sh); never commit the binary.
+# Built on each Mac by install.sh. The ready-made copy friends use is prebuilt/MacCleanMenu.app (committed).
 Mac Clean Menu.app/
 .build_hash
+.build_log
 __pycache__/
 *.pyc
 .DS_Store

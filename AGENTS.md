@@ -9,7 +9,7 @@ It makes no internet requests, collects no data, and never deletes files (it mov
 
 ## Requirements
 - macOS 15 (Sequoia) or newer: check with `sw_vers -productVersion`.
-- Apple Command Line Tools (provides `/usr/bin/python3` and `swiftc`): check with `xcode-select -p`.
+- Apple Command Line Tools (provides `/usr/bin/python3`; the menu-bar app is prebuilt, no compiler needed): check with `xcode-select -p`.
   If missing, the installer opens Apple's install window itself and waits: **tell the person to click
   Install and Agree** (5–15 minutes). You cannot click it for them.
 - No pip packages, no Homebrew, no Node, no admin password needed to install.
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/rajasethuram/MacCleanLocal/main/get
 - Set `MAC_CLEAN_LOGIN_ITEM=no` before `bash` (`… | MAC_CLEAN_LOGIN_ITEM=no bash`) if the person does not
   want it to start at login. Default: starts at login.
 - It downloads the latest version to a temporary folder, installs to `~/Applications/MacCleanLocal`,
-  builds the menu-bar app (~30 seconds) and opens it.
+  copies the ready-made menu-bar app and opens it.
 - If Command Line Tools are missing it opens Apple's install window and **waits** (up to 1 hour). Tell the
   person to click Install and Agree. Run the command with a long timeout, or in the background, and wait.
 

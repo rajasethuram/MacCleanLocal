@@ -116,6 +116,7 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 |---|---|
 | "Apple could not verify…" | System Settings → Privacy & Security → **Open Anyway** (once). |
 | No **Open Anyway** button | A company Mac blocks unsigned apps. Ask IT, or use a personal Mac. |
+| "this SDK is not supported by the compiler" / "redefinition of module SwiftBridging" | Old installer version. Run the one-line install again: it now uses the ready-made app and skips the compiler. |
 | "Command Line Tools are needed" | Click **Install** and **Agree** in the window that opens. Keep Terminal open: the install continues by itself. |
 | No ✦ icon in the menu bar | Open `~/Applications/MacCleanLocal/Mac Clean Menu.app`. Menu bar full (notch)? Quit other menu-bar apps. |
 | Widget empty or "Server not reachable" | Close and reopen the widget. Still empty: quit with ⏻ and open `Mac Clean Menu.app` again. |
@@ -141,7 +142,8 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 |---|---|
 | `server.py` | Local API server and cleaning logic (Python standard library only) |
 | `web/` | Dashboard (`index.html`, `app.js`, `style.css`) and widget (`widget.*`) |
-| `menubar/MacCleanMenu.swift`, `menubar/build.sh` | Menu-bar app source; built on your Mac by the installer |
+| `menubar/MacCleanMenu.swift`, `menubar/build.sh` | Menu-bar app source |
+| `prebuilt/MacCleanMenu.app` | Ready-made menu-bar app (universal) that the installer copies; rebuild with `menubar/make_prebuilt.sh` |
 | `install.sh`, `uninstall.sh` | Install / remove |
 | `get.sh` | One-line installer: downloads the latest version and runs `install.sh` |
 | `Install Mac Clean.command` | Double-click installer (runs `install.sh`) |
