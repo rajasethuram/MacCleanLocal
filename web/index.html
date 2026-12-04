@@ -21,10 +21,12 @@
       <button data-view="caches"><span class="ico">▤</span>User Caches<span class="pill" data-pill="caches"></span></button>
       <button data-view="logs"><span class="ico">≡</span>Logs<span class="pill" data-pill="logs"></span></button>
       <button data-view="dev"><span class="ico">{ }</span>Developer Caches<span class="pill" data-pill="dev"></span></button>
+      <button data-view="hidden"><span class="ico">◌</span>Hidden Space<span class="pill" data-pill="hidden"></span></button>
       <button data-view="trash"><span class="ico">🗑</span>Trash<span class="pill" id="pill-trash"></span></button>
       <div class="nav-group">Performance</div>
       <button data-view="memory"><span class="ico">▦</span>Free Memory</button>
       <button data-view="startup"><span class="ico">⏻</span>Startup Items</button>
+      <button data-view="health"><span class="ico">♥</span>Battery &amp; Health</button>
       <div class="nav-group">Applications</div>
       <button data-view="uninstall"><span class="ico">⊗</span>Uninstaller</button>
       <div class="nav-group">Files</div>
@@ -137,7 +139,7 @@
     <section id="view-uninstall" class="view" hidden>
       <header class="view-head row">
         <div><h1>Uninstaller</h1><p class="muted">Remove an app together with its leftover files in Library. Apple apps and company security tools are not offered.</p></div>
-        <div class="head-actions"><input id="app-search" class="search" placeholder="Search apps"><button class="btn" id="apps-refresh">Rescan</button></div>
+        <div class="head-actions"><select id="app-sort" class="search" aria-label="Sort apps"><option value="size">Biggest first</option><option value="unused">Least used first</option></select><input id="app-search" class="search" placeholder="Search apps"><button class="btn" id="apps-refresh">Rescan</button></div>
       </header>
       <div id="app-list" class="list"></div>
     </section>
@@ -153,9 +155,18 @@
       <div id="lens-list" class="list mt"></div>
     </section>
 
+    <!-- Battery & Health -->
+    <section id="view-health" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Battery &amp; Health</h1><p class="muted">Battery wear, disk health, Time Machine snapshots on this Mac, and which apps use the most energy right now.</p></div>
+        <button class="btn" id="health-refresh">Refresh</button>
+      </header>
+      <div id="health" class="list"></div>
+    </section>
+
     <!-- History -->
     <section id="view-history" class="view" hidden>
-      <header class="view-head"><h1>Clean History</h1><p class="muted">Everything here went to the Trash. To restore an item, open Trash in Finder and drag it back to the path shown (or right-click → Put Back).</p></header>
+      <header class="view-head"><h1>Clean History</h1><p class="muted">Everything here went to the Trash. Click <b>Put back</b> to return an item (or a whole clean) to where it was, as long as the Trash has not been emptied.</p></header>
       <div id="history" class="list"></div>
     </section>
 
@@ -175,6 +186,13 @@
         <p class="muted">The ✦ menu bar icon sends a Mac notification (at most every 6 hours) when:</p>
         <ul class="muted"><li>free disk space drops below <b>10%</b></li><li>swap is over <b>90%</b> full (memory pressure)</li></ul>
         <p class="muted small">The icon also shows ⚠︎ while either is true.</p>
+      </div>
+      <div class="card mt">
+        <h3>Smart alerts</h3>
+        <label class="switch-row"><input type="checkbox" id="al-cpu"> <span>An app uses over 80% CPU for 5+ minutes, or over a quarter of your memory</span></label>
+        <label class="switch-row"><input type="checkbox" id="al-restart"> <span>Restart reminder: Mac on for 7+ days and swap over 70% full</span></label>
+        <label class="switch-row"><input type="checkbox" id="al-weekly"> <span>Weekly summary: space moved to the Trash and free space change</span></label>
+        <p class="muted small">Each alert is sent at most every 6 hours (restart: once a day). Checked every minute while Mac Clean runs.</p>
       </div>
     </section>
   </main>

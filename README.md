@@ -62,7 +62,7 @@ After installing, an icon appears at the top right of your screen, next to Wi-Fi
 1. Click the **✦** icon, then **Free Up Space**. The dashboard opens in your browser and runs **Quick Scan**.
 2. Look through the list. Items marked **risky** are not ticked by **Select all safe**: leave them unless you know them.
 3. Click **Clean**. Ticked items move to the **Trash** (nothing is deleted yet).
-4. Use your Mac normally for a day. If something broke, open the Trash, right-click the item, **Put Back**.
+4. Use your Mac normally for a day. If something broke, open **Clean History** and click **Put back**.
 5. When all is fine, click **Empty Trash** (in the widget or on the Trash page). Only now is the space freed.
 
 More space: **Disk Map** shows what is big, **Large Files** and **Duplicates** find old copies,
@@ -89,14 +89,23 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - **Quick Scan:** all safe categories at once.
 - **User Caches, Logs, Developer Caches:** includes Playwright browser versions that no installed Playwright uses.
 - **Trash:** item count and Empty Trash (two clicks, as it is permanent).
+- **Hidden Space:** big things most cleaners miss: iPhone/iPad backups, Xcode device files and simulators,
+  Android emulators, the Docker disk image. Nothing pre-selected; each shows what it is and how old it is.
 - **Free Memory:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
+- **Battery & Health:** battery capacity vs new, cycle count, condition, temperature; disk health (SMART);
+  Time Machine snapshots on this Mac; apps using the most energy right now.
 - **Startup Items:** login items and launch agents (turn off or remove).
-- **Uninstaller:** removes an app plus its leftovers.
+- **Uninstaller:** removes an app plus its leftovers. Sort by **Least used first**; apps not opened for
+  6+ months are tagged.
 - **Disk Map:** treemap of what uses your disk.
 - **Old Downloads:** files you have not opened for a while (default 60 days), longest unused first, each showing
   "Last opened 8 months ago" or "Never opened", plus when it was downloaded.
 - **Large Files, Duplicates (SHA-256), Old Project Envs.**
-- **Clean History, Auto-clean & Alerts:** scheduled safe cleaning (off by default).
+- **Clean History:** everything Mac Clean moved, with a **Put back** button per item or per clean
+  (works until the Trash is emptied).
+- **Auto-clean & Alerts:** scheduled safe cleaning (off by default) and smart alerts (on by default, each can be
+  turned off): an app using over 80% CPU for 5+ minutes or over a quarter of your memory, a restart reminder
+  after 7+ days with high swap, and a weekly summary of space freed. Company security tools are never named.
 
 ## Safety
 - Never deletes: items go to the Trash with `/usr/bin/trash`. Space is freed only when you empty the Trash.
@@ -124,7 +133,8 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 | Widget empty or "Server not reachable" | Close and reopen the widget. Still empty: quit with ⏻ and open `Mac Clean Menu.app` again. |
 | Scans find nothing in Desktop / Documents / Downloads | You clicked "Don't Allow". System Settings → Privacy & Security → **Files and Folders** → turn on **Mac Clean Menu**. |
 | Trash page shows no count | System Settings → Privacy & Security → **Automation** → Mac Clean Menu → turn on **Finder**. |
-| Something stopped working after a clean | Open the Trash, right-click the item, **Put Back**. Check **Clean History** for what was moved. |
+| Something stopped working after a clean | **Clean History** → **Put back** next to the item (before you empty the Trash). |
+| Hidden Space says iPhone backups are hidden | Optional: System Settings → Privacy & Security → **Full Disk Access** → turn on Mac Clean Menu. |
 | Port 8765 already in use | Another program uses it. Quit that program; Mac Clean always uses port 8765. |
 
 ## FAQ
@@ -157,8 +167,8 @@ Installer options (environment variables): `MAC_CLEAN_DEST` (install folder), `M
 
 ## API
 All requests need the `X-Token` header from the page.
-- `GET /api/stats`, `/api/scan?cat=<caches|logs|dev|envs|downloads|large|dups>[&start=1]`, `/api/history`,
-  `/api/trash[?count=1]`, `/api/apps/memory`, `/api/apps/installed`, `/api/apps/leftovers`, `/api/startup`,
+- `GET /api/stats`, `/api/scan?cat=<caches|logs|dev|hidden|envs|downloads|large|dups>[&start=1]`, `/api/history`,
+  `/api/trash[?count=1]`, `/api/health`, `/api/apps/memory`, `/api/apps/installed`, `/api/apps/leftovers`, `/api/startup`,
   `/api/lens`, `/api/disk-history`, `/api/settings`
 - `POST /api/clean {"ids": [...]}`, `/api/reveal`, `/api/trash/open`, `/api/trash/empty {"confirm": true}`,
-  `/api/apps/quit`, `/api/startup/toggle`, `/api/startup/remove-login`, `/api/settings`, `/api/autoclean/run`
+  `/api/restore {"time": ..., "path": optional}`, `/api/apps/quit`, `/api/startup/toggle`, `/api/startup/remove-login`, `/api/settings`, `/api/autoclean/run`

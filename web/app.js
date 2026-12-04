@@ -9,10 +9,11 @@ const CATS = {
   envs:      { title: "Old Project Envs", desc: "Python venvs and node_modules in projects on Desktop/Documents. Protected folders are never listed. Nothing pre-selected: pick the projects you no longer use." },
   downloads: { title: "Old Downloads", desc: "Items in ~/Downloads you have not opened for a while (oldest first), with when you last opened each one. Nothing pre-selected." },
   large:     { title: "Large Files", desc: "Big files anywhere in your home folder (Library skipped). Nothing pre-selected." },
+  hidden:    { title: "Hidden Space", desc: "Big things most cleaners miss: iPhone/iPad backups, Xcode device files and simulators, Android emulators and the Docker disk image. Nothing pre-selected: each note says what it is and how old it is." },
   dups:      { title: "Duplicates", desc: "Identical files (same content, checked with SHA-256) over 1 MB in Downloads, Documents and Desktop. The oldest copy of each group is kept; the other copies are pre-selected." },
 };
 const SMART_CATS = ["caches", "logs", "dev", "envs", "downloads"];
-const PAGES = ["dashboard", "smart", "category", "trash", "memory", "startup", "uninstall", "lens", "history", "settings"];
+const PAGES = ["dashboard", "smart", "category", "trash", "memory", "startup", "health", "uninstall", "lens", "history", "settings"];
 
 const state = { view: "dashboard", cat: null, scans: {}, selected: {}, stats: null, trash: null, lensPath: null, apps: null };
 
@@ -44,6 +45,7 @@ function fmtUptime(s) {
   return d ? `${d}d ${h}h` : `${h}h ${m}m`;
 }
 const fmtDate = (t) => new Date(t * 1000).toLocaleString();
+const ago = (d) => (d < 1 ? "today" : d < 60 ? `${d} day${d === 1 ? "" : "s"} ago` : d < 730 ? `${Math.floor(d / 30)} months ago` : `${Math.floor(d / 365)} years ago`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 function el(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);
@@ -120,7 +122,7 @@ function show(view) {
   const isCat = view in CATS;
   for (const v of PAGES) $(`#view-${v}`).hidden = !(v === view || (v === "category" && isCat));
   if (isCat) openCategory(view);
-  ({ trash: loadTrash, memory: loadMemory, startup: loadStartup, uninstall: loadApps, lens: () => loadLens(state.lensPath),
+  ({ trash: loadTrash, memory: loadMemory, startup: loadStartup, health: () => loadHealth(false), uninstall: loadApps, lens: () => loadLens(state.lensPath),
      history: loadHistory, settings: loadSettings, dashboard: loadDiskChart })[view]?.();
   if (view === "dashboard" && state.stats) renderStats(state.stats);
   updateBar();
@@ -280,6 +282,7 @@ function renderCategory(cat) {
   }
   if (s.status === "error") { list.append(el("div", { class: "empty" }, `Scan failed: ${s.error}`)); return; }
   const what = cat === "dups" ? "reclaimable" : "total";
+  for (const n of s.notes || []) list.append(el("div", { class: "rec warn" }, el("div", {}, el("div", { class: "rec-body" }, n))));
   $("#cat-summary").textContent = `${s.items.length} items · ${fmtBytes(s.total)} ${what} · ${fmtBytes(selectedIn(cat).reduce((a, i) => a + i.size, 0))} selected`;
   if (!s.items.length) { list.append(el("div", { class: "empty" }, "Nothing found. 🎉")); return; }
   let group = null;
@@ -517,14 +520,18 @@ function renderApps() {
   const list = $("#app-list");
   list.innerHTML = "";
   const apps = (state.apps || []).filter((a) => !q || a.name.toLowerCase().includes(q) || a.bundle_id.toLowerCase().includes(q));
+  const idle = (a) => (a.unused_days == null ? 1e6 : a.unused_days);  // never opened counts as least used
+  if ($("#app-sort").value === "unused") apps.sort((x, y) => idle(y) - idle(x) || y.size - x.size);
+  else apps.sort((x, y) => y.size - x.size);
   for (const a of apps) {
     const btn = el("button", { class: "btn small" }, "Uninstall…");
     if (a.locked) { btn.disabled = true; btn.textContent = "Locked"; btn.title = "Company security / IT tool"; }
     btn.addEventListener("click", () => openUninstall(a, row));
     const row = el("div", { class: "app-block" }, el("div", { class: "row-item st-row" },
       el("div", { class: "app-ico" }, a.name.slice(0, 1)),
-      el("div", {}, el("div", { class: "row-name" }, a.name, a.running ? el("span", { class: "tag ok" }, "running") : null, a.locked ? el("span", { class: "tag" }, "IT / security") : null),
-        el("div", { class: "row-note" }, `${a.last_used ? "Last used " + a.last_used : "Never opened (or unknown)"} · ${a.bundle_id || "no bundle id"}`)),
+      el("div", {}, el("div", { class: "row-name" }, a.name, a.running ? el("span", { class: "tag ok" }, "running") : null, a.locked ? el("span", { class: "tag" }, "IT / security") : null,
+          !a.running && idle(a) >= 180 ? el("span", { class: "tag warn" }, a.unused_days == null ? "never opened" : "unused 6+ months") : null),
+        el("div", { class: "row-note" }, `${a.unused_days != null ? "Last opened " + ago(a.unused_days) + " (" + a.last_used + ")" : "Never opened (or unknown)"} · ${a.bundle_id || "no bundle id"}`)),
       btn, el("div", { class: "row-size" }, fmtBytes(a.size))));
     list.append(row);
   }
@@ -550,6 +557,7 @@ async function openUninstall(a, row) {
   draw();
 }
 $("#app-search").addEventListener("input", renderApps);
+$("#app-sort").addEventListener("change", renderApps);
 $("#apps-refresh").addEventListener("click", () => loadApps(true));
 
 /* ---------- disk map ---------- */
@@ -642,6 +650,43 @@ async function loadLens(path, force) {
 }
 $("#lens-rescan").addEventListener("click", () => loadLens(state.lensPath, true));
 
+/* ---------- battery & health ---------- */
+async function loadHealth(force) {
+  const box = $("#health");
+  box.innerHTML = "";
+  box.append(spinner("Reading battery and disk health…"));
+  let r = await api(`/api/health${force ? "?start=1" : ""}`);
+  while (r.status === "scanning") { await sleep(700); r = await api("/api/health"); }
+  box.innerHTML = "";
+  if (r.status === "error") { box.append(el("div", { class: "empty" }, r.error)); return; }
+  const h = r.result;
+  const card = (title, ...kids) => el("div", { class: "card" }, el("h3", {}, title), ...kids);
+  const kv = (k, v, tone) => el("div", { class: "kv" }, el("span", { class: "muted" }, k), el("b", tone ? { style: `color:var(--${tone})` } : {}, v));
+  const b = h.battery;
+  if (b) {
+    const cap = b.capacity_pct, wear = cap == null ? null : cap >= 80 ? "good" : cap >= 70 ? "warn" : "bad";
+    const advice = cap == null ? "" : cap >= 80 ? "Battery is healthy." : cap >= 70 ? "Battery is ageing: expect shorter time on battery." : "Battery is worn: Apple recommends a battery service below 80%.";
+    box.append(card("Battery",
+      kv("Capacity vs new", cap == null ? "–" : `${cap}%`, wear),
+      kv("Condition", b.condition || "–", b.condition && b.condition !== "Good" ? "warn" : null),
+      kv("Charge cycles", b.cycles == null ? "–" : `${b.cycles} of ~${b.design_cycles}`),
+      kv("Full charge", b.full_mah ? `${b.full_mah} mAh (new: ${b.design_mah} mAh)` : "–"),
+      kv("Temperature", b.temp_c == null ? "–" : `${b.temp_c} °C`, b.temp_c >= 40 ? "warn" : null),
+      kv("Power", b.plugged ? (b.charging ? "Plugged in, charging" : "Plugged in, not charging") : "On battery"),
+      el("p", { class: "muted small" }, advice)));
+  } else box.append(card("Battery", el("p", { class: "muted" }, "No battery (desktop Mac).")));
+  box.append(card("Disk health", ...h.disk.map((d) => kv(`${d.name}${d.size ? " · " + d.size : ""}`, d.smart, d.smart === "Verified" ? "good" : "bad")),
+    el("p", { class: "muted small" }, "“Verified” means the disk reports no problems. Anything else: back up now.")));
+  box.append(card("Time Machine snapshots on this Mac",
+    kv("Local snapshots", String(h.snapshots.length)),
+    el("p", { class: "muted small" }, h.snapshots.length ? `Newest: ${h.snapshots[h.snapshots.length - 1]}. macOS deletes these by itself when space runs low, and they count as “purgeable” space.` : "None. Nothing hidden here.")));
+  const top = h.energy.slice(0, 8);
+  box.append(card("Using the most energy now",
+    ...(top.length ? top.map((e) => kv(e.name, e.power.toFixed(1))) : [el("p", { class: "muted" }, "Nothing busy right now.")]),
+    el("p", { class: "muted small" }, "Energy impact as macOS measures it (higher = drains the battery faster). Quit heavy apps in Free Memory.")));
+}
+$("#health-refresh").addEventListener("click", () => loadHealth(true));
+
 /* ---------- history ---------- */
 async function loadHistory() {
   const h = await api("/api/history");
@@ -649,11 +694,26 @@ async function loadHistory() {
   box.innerHTML = "";
   if (!h.length) { box.append(el("div", { class: "empty" }, "No cleanups yet.")); return; }
   for (const run of h) {
+    const left = run.items.filter((i) => !i.restored);
+    const allBtn = left.length ? el("button", { class: "btn small", type: "button", onclick: (e) => { e.preventDefault(); putBack(run, null, allBtn); } }, `Put back all (${left.length})`) : el("span", { class: "tag ok" }, "all put back");
     box.append(el("details", { class: "hist" },
       el("summary", {}, el("span", {}, fmtDate(run.time), run.auto ? el("span", { class: "tag ok" }, "auto") : null),
-        el("span", {}, `${run.items.length} items · ${fmtBytes(run.freed)}`)),
-      el("ul", {}, run.items.map((i) => el("li", {}, `${i.path} (${fmtBytes(i.size)})`)))));
+        el("span", { class: "row-actions" }, `${run.items.length} items · ${fmtBytes(run.freed)}`, allBtn)),
+      el("ul", {}, run.items.map((i) => {
+        const b = i.restored ? el("span", { class: "tag ok" }, "put back")
+          : el("button", { class: "btn small", type: "button", onclick: () => putBack(run, i.path, b) }, "Put back");
+        return el("li", { class: "hist-item" }, el("span", {}, `${i.path} (${fmtBytes(i.size)})`), b);
+      }))));
   }
+}
+async function putBack(run, path, btn) {
+  btn.disabled = true; btn.textContent = "Putting back…";
+  let r;
+  try { r = await post("/api/restore", { time: run.time, path }); } catch (e) { toast(e.message, 7000); loadHistory(); return; }
+  if (r.failed.length) toast(`${r.restored.length} put back. ${r.failed.length} could not: ${r.failed[0].error}`, 9000);
+  else toast(`${r.restored.length} item${r.restored.length === 1 ? "" : "s"} put back where ${r.restored.length === 1 ? "it was" : "they were"}.`);
+  for (const k of Object.keys(state.scans)) delete state.scans[k];  // scans are stale now
+  updatePills(); loadHistory(); refreshTrash();
 }
 
 /* ---------- settings ---------- */
@@ -661,9 +721,12 @@ async function loadSettings() {
   const s = await api("/api/settings");
   $("#ac-on").checked = s.autoclean;
   $("#ac-days").value = String(s.autoclean_days);
+  $("#al-cpu").checked = s.alert_cpu; $("#al-restart").checked = s.alert_restart; $("#al-weekly").checked = s.alert_weekly;
   $("#ac-last").textContent = s.last_autoclean ? `Last auto-clean: ${fmtDate(s.last_autoclean)}` : "Auto-clean hasn't run yet.";
 }
 $("#ac-on").addEventListener("change", async (e) => { await post("/api/settings", { autoclean: e.target.checked }); toast(e.target.checked ? "Auto-clean on." : "Auto-clean off."); loadSettings(); });
+for (const [id, key] of [["#al-cpu", "alert_cpu"], ["#al-restart", "alert_restart"], ["#al-weekly", "alert_weekly"]])
+  $(id).addEventListener("change", async (e) => { await post("/api/settings", { [key]: e.target.checked }); toast(e.target.checked ? "Alert on." : "Alert off."); });
 $("#ac-days").addEventListener("change", async (e) => { await post("/api/settings", { autoclean_days: Number(e.target.value) }); loadSettings(); });
 $("#ac-run").addEventListener("click", async () => {
   const ok = await confirmBox({ title: "Run auto-clean now?", body: "Moves the safe, pre-selected caches and logs (of apps that aren't running) to the Trash.", ok: "Run now" });

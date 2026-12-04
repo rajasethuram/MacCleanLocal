@@ -206,3 +206,11 @@ select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); ba
 .chart-svg .area { fill: rgba(91, 140, 255, 0.16); }
 .chart-svg .dot { fill: var(--accent2); }
 .chart-card { margin-top: 14px; }
+
+/* v3: health, history put back, warn tag */
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.kv:last-of-type { border-bottom: 0; }
+#health .card { margin-bottom: 14px; }
+.hist-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 3px 0; }
+.tag.warn { background: rgba(255, 184, 77, 0.16); color: var(--warn); }
+.rec.warn { border-left: 3px solid var(--warn); }

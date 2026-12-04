@@ -151,7 +151,9 @@ def save_json(path, data):
     os.replace(tmp, path)
 
 
-DEFAULT_SETTINGS = {"autoclean": False, "autoclean_days": 7, "last_autoclean": 0, "last_trash_empty": 0}
+DEFAULT_SETTINGS = {"autoclean": False, "autoclean_days": 7, "last_autoclean": 0, "last_trash_empty": 0,
+                    "alert_cpu": True, "alert_restart": True, "alert_weekly": True,
+                    "last_weekly": 0, "alert_times": {}}
 _settings_lock = threading.Lock()
 
 
@@ -773,6 +775,57 @@ def scan_dups(params):
     return items
 
 
+def _plist(path):
+    try:
+        with open(path, "rb") as f:
+            return plistlib.load(f)
+    except Exception:
+        return {}
+
+
+def scan_hidden(_params):
+    """Big things other cleaners miss. Nothing pre-selected; each note says what it is and how old it is."""
+    c = []
+    lib = HOME / "Library"
+
+    def add(p, note, risky=True):
+        age = _age_days(p)
+        when = f" · last changed {_ago(age)}" if age is not None else ""
+        c.append(_item(p, note + when, False, {"age_days": age}, risky=risky))
+
+    backups = lib / "Application Support" / "MobileSync" / "Backup"
+    notes = []
+    if backups.exists():
+        try:
+            os.listdir(backups)
+        except PermissionError:
+            notes.append("iPhone/iPad backups exist but macOS hides them from apps. To include them, turn on "
+                         "Mac Clean Menu in System Settings > Privacy & Security > Full Disk Access, then scan again. "
+                         "(Or delete old backups yourself: Finder > your iPhone > Manage Backups.)")
+    SCAN_NOTES["hidden"] = notes
+    for b in _children(backups):
+        info = _plist(b / "Info.plist")
+        dev = info.get("Device Name") or info.get("Display Name") or "unknown device"
+        add(b, f"iPhone/iPad backup of {dev} (gone for good once the Trash is emptied)")
+    for sub in ("iOS DeviceSupport", "watchOS DeviceSupport", "tvOS DeviceSupport", "visionOS DeviceSupport"):
+        for d in _children(lib / "Developer" / "Xcode" / sub):
+            add(d, f"Xcode debug files for {sub.split()[0]} {d.name} (re-created when that device is connected)", risky=False)
+    for d in _children(lib / "Developer" / "CoreSimulator" / "Devices"):
+        info = _plist(d / "device.plist")
+        if info:
+            rt = str(info.get("runtime", "")).rsplit(".", 1)[-1].replace("-", " ")
+            add(d, f"Xcode simulator: {info.get('name', d.name)} ({rt})")
+    for d in _children(HOME / ".android" / "avd"):
+        if d.suffix == ".avd":
+            add(d, f"Android emulator {d.stem}")
+    for d in _children(lib / "Android" / "sdk" / "system-images"):
+        add(d, f"Android emulator system image {d.name} (re-download in Android Studio)")
+    raw = lib / "Containers" / "com.docker.docker" / "Data" / "vms" / "0" / "data" / "Docker.raw"
+    if raw.exists():
+        add(raw, "Docker disk image: holds ALL containers and images. Safer: Docker Desktop > Troubleshoot > Clean / Purge data")
+    return c
+
+
 CATEGORIES = {
     "caches":    {"title": "User Caches", "fn": scan_caches},
     "logs":      {"title": "Logs", "fn": scan_logs},
@@ -781,9 +834,11 @@ CATEGORIES = {
     "downloads": {"title": "Old Downloads", "fn": scan_downloads},
     "large":     {"title": "Large Files", "fn": scan_large},
     "dups":      {"title": "Duplicates", "fn": scan_dups},
+    "hidden":    {"title": "Hidden Space", "fn": scan_hidden},
 }
 
 SCAN = {}          # category -> {"status", "items", "total", "finished"}
+SCAN_NOTES = {}    # category -> extra messages a scan wants to show (e.g. a folder macOS would not let us read)
 
 
 def run_scan(cat, params):
@@ -811,7 +866,8 @@ def run_scan(cat, params):
                 i["id"] = uuid.uuid4().hex[:12]
                 ITEM_INDEX[i["id"]] = i["path"]
             total = sum(i["size"] for i in raw if not i.get("keep"))
-            SCAN[cat] = {"status": "done", "items": raw, "total": total, "finished": time.time()}
+            SCAN[cat] = {"status": "done", "items": raw, "total": total, "finished": time.time(),
+                         "notes": SCAN_NOTES.pop(cat, [])}
     except Exception as e:  # report, never crash the server
         with _scan_lock:
             SCAN[cat] = {"status": "error", "error": str(e), "items": [], "total": 0}
@@ -867,7 +923,25 @@ def installed_apps():
     used = list(_pool.map(lambda a: _last_used(a["path"]), apps))
     running = {a["bundle"] for a in running_apps()}
     for a, s, u in zip(apps, sizes, used):
-        a["size"], a["last_used"], a["running"] = s, u, a["path"] in running
+        a["size"], a["running"] = s, a["path"] in running
+        # Spotlight's "last used" is missing for some apps (it resets when an app updates), so also look at
+        # when the app's program file was last read and when it last saved its settings; take the latest.
+        stamps = []
+        if u:
+            stamps.append(datetime.datetime.fromisoformat(u).timestamp())
+        exe = _plist(Path(a["path"]) / "Contents" / "Info.plist").get("CFBundleExecutable")
+        for f, attr in ((Path(a["path"]) / "Contents" / "MacOS" / str(exe), "st_atime"),
+                        (HOME / "Library" / "Preferences" / f"{a['bundle_id']}.plist", "st_mtime")):
+            try:
+                if exe or attr == "st_mtime":
+                    stamps.append(getattr(f.stat(), attr))
+            except OSError:
+                pass
+        if a["running"]:
+            stamps.append(time.time())
+        last = max(stamps) if stamps else None
+        a["last_used"] = datetime.date.fromtimestamp(last).isoformat() if last else None
+        a["unused_days"] = int((time.time() - last) // 86400) if last else None
         a["id"] = uuid.uuid4().hex[:12]
         APP_INDEX[a["id"]] = a
     apps.sort(key=lambda a: a["size"], reverse=True)
@@ -1163,7 +1237,206 @@ def background_loop():
                 autoclean_run()
         except Exception:
             pass
+        try:
+            check_alerts()
+        except Exception:
+            pass
         time.sleep(60)
+
+
+# ------------------------------------------------------------------- undo ---
+
+_restore_lock = threading.Lock()
+
+
+def _trash_names():
+    script = ('set AppleScript\'s text item delimiters to linefeed\n'
+              'tell application "Finder" to set n to name of every item of trash\nreturn n as text')
+    out = _run(["osascript", "-e", script], timeout=120)
+    return [x for x in out.split("\n") if x.strip()]
+
+
+def _finder_move_from_trash(name, folder):
+    script = (f'tell application "Finder" to move (item "{_as_str(name)}" of trash) '
+              f'to (POSIX file "{_as_str(str(folder))}" as alias)')
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=900)
+    return r.returncode == 0
+
+
+def _put_back(path, names):
+    """Move one item Mac Clean trashed back to where it was. Returns an error text or None."""
+    dest = Path(path)
+    if os.path.lexists(dest):
+        return None  # already back
+    base = dest.name
+    cands = [n for n in names if n == base] or [n for n in names if n.startswith(base + " ")]
+    if not cands:
+        return "Not in the Trash any more (the Trash was emptied)"
+    name = cands[-1]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if _finder_move_from_trash(name, dest.parent) and os.path.lexists(dest.parent / name):
+        if name != base:
+            os.rename(dest.parent / name, dest)
+    else:
+        # Finder may not write into some Library folders: bring it to Downloads first, then move it ourselves.
+        stage = HOME / "Downloads" / "Mac Clean restore"
+        stage.mkdir(exist_ok=True)
+        if not _finder_move_from_trash(name, stage):
+            return "Finder could not take it out of the Trash (allow Mac Clean Menu to control Finder)"
+        shutil.move(str(stage / name), str(dest))
+        try:
+            stage.rmdir()
+        except OSError:
+            pass
+    names.remove(name)
+    return None if os.path.lexists(dest) else "Could not put it back"
+
+
+def restore(run_time, path=None):
+    """Put back items of one clean run (or a single item of it), only paths Mac Clean recorded itself."""
+    with _restore_lock:
+        h = load_history()
+        run = next((r for r in h if abs(r["time"] - float(run_time)) < 0.001), None)
+        if not run:
+            raise ValueError("Unknown clean run")
+        todo = [i for i in run["items"] if not i.get("restored") and (path is None or i["path"] == path)]
+        if not todo:
+            raise ValueError("Nothing to put back")
+        names = _trash_names()
+        done, failed = [], []
+        for it in todo:
+            err = _put_back(it["path"], names)
+            if err:
+                failed.append({"path": it["path"], "error": err})
+            else:
+                it["restored"] = time.time()
+                done.append(it["path"])
+        with _hist_lock:
+            fresh = load_history()
+            for r in fresh:
+                if abs(r["time"] - run["time"]) < 0.001:
+                    for i in r["items"]:
+                        if i["path"] in done:
+                            i["restored"] = time.time()
+            save_json(HISTORY_FILE, fresh)
+        return {"restored": done, "failed": failed}
+
+
+# ------------------------------------------------------- battery & health ---
+
+def health_info():
+    info = {"battery": None, "disk": [], "snapshots": [], "energy": []}
+    try:
+        regs = plistlib.loads(_run(["ioreg", "-rn", "AppleSmartBattery", "-a"]).encode() or b"<plist/>")
+    except Exception:
+        regs = []
+    b = regs[0] if isinstance(regs, list) and regs else None
+    if b:
+        design = b.get("DesignCapacity") or 0
+        full = b.get("AppleRawMaxCapacity") or b.get("NominalChargeCapacity") or 0
+        bat = {"cycles": b.get("CycleCount"), "design_cycles": b.get("DesignCycleCount9C") or 1000,
+               "design_mah": design, "full_mah": full,
+               "capacity_pct": round(100 * full / design) if design and full else None,
+               "temp_c": round(b["Temperature"] / 100, 1) if b.get("Temperature") else None,
+               "charging": bool(b.get("IsCharging")), "plugged": bool(b.get("ExternalConnected")),
+               "condition": None}
+        try:
+            sp = json.loads(_run(["system_profiler", "SPPowerDataType", "-json"], timeout=30) or "{}")
+            for x in sp.get("SPPowerDataType", []):
+                h = x.get("sppower_battery_health_info") or {}
+                if h:
+                    bat["condition"] = h.get("sppower_battery_health")
+                    mc = str(h.get("sppower_battery_health_maximum_capacity", "")).rstrip("%")
+                    if mc.isdigit():
+                        bat["capacity_pct"] = int(mc)
+        except ValueError:
+            pass
+        info["battery"] = bat
+    try:
+        nv = json.loads(_run(["system_profiler", "SPNVMeDataType", "SPSerialATADataType", "-json"], timeout=30) or "{}")
+        for key in ("SPNVMeDataType", "SPSerialATADataType"):
+            for ctrl in nv.get(key, []):
+                for d in ctrl.get("_items", []):
+                    info["disk"].append({"name": d.get("_name") or d.get("device_model") or "Disk",
+                                         "smart": d.get("smart_status") or "Unknown",
+                                         "size": d.get("size") or ""})
+    except ValueError:
+        pass
+    if not info["disk"]:
+        m = re.search(r"SMART Status:\s+(.+)", _run(["diskutil", "info", "disk0"]))
+        info["disk"].append({"name": "Internal disk", "smart": m.group(1).strip() if m else "Unknown", "size": ""})
+    for line in _run(["tmutil", "listlocalsnapshots", "/"], timeout=20).splitlines():
+        m = re.search(r"(\d{4}-\d{2}-\d{2}-\d{6})", line)
+        if m:
+            info["snapshots"].append(m.group(1))
+    out = _run(["top", "-l", "2", "-n", "10", "-o", "power", "-stats", "pid,command,power"], timeout=20)
+    rows = out.split("PID")[-1].splitlines()[1:] if "PID" in out else []
+    for line in rows:
+        parts = line.split()
+        if len(parts) >= 3:
+            try:
+                pw = float(parts[-1])
+            except ValueError:
+                continue
+            if pw > 0:
+                info["energy"].append({"name": " ".join(parts[1:-1]), "power": pw})
+    return info
+
+
+# ----------------------------------------------------------------- alerts ---
+
+_cpu_hot = {}   # process name -> consecutive minutes over 80% CPU
+
+
+def _alert_once(key, hours, title, text):
+    times = dict(load_settings().get("alert_times") or {})
+    if time.time() - times.get(key, 0) < hours * 3600:
+        return
+    times[key] = time.time()
+    update_settings(alert_times=times)
+    notify(title, text)
+
+
+def check_alerts():
+    s = load_settings()
+    mem = memory_stats()
+    if s["alert_cpu"]:
+        hot = set()
+        for line in _run(["ps", "-Aceo", "pid=,pcpu=,rss=,comm="]).splitlines():
+            parts = line.split(None, 3)
+            if len(parts) < 4 or int(parts[0]) == os.getpid():
+                continue
+            cpu, rss, name = float(parts[1]), int(parts[2]) * 1024, parts[3].strip()
+            if name in ("kernel_task", "WindowServer", "launchd") or is_security(name):
+                continue  # system parts and company security tools can't be quit, so don't nag about them
+            if cpu >= 80:
+                hot.add(name)
+                _cpu_hot[name] = _cpu_hot.get(name, 0) + 1
+                if _cpu_hot[name] >= 5:
+                    _alert_once("cpu:" + name, 6, "Mac Clean: app using a lot of CPU",
+                                f"{name} has used over 80% CPU for 5+ minutes. Quit it in Mac Clean > Free Memory if you don't need it.")
+            if mem["total"] and rss > 0.25 * mem["total"]:
+                _alert_once("mem:" + name, 6, "Mac Clean: app using a lot of memory",
+                            f"{name} is using {rss / 2**30:.1f} GB of memory. Quitting and reopening it usually frees it.")
+        for name in list(_cpu_hot):
+            if name not in hot:
+                _cpu_hot.pop(name)
+    if s["alert_restart"] and uptime_seconds() > 7 * 86400 and mem["swap_total"] and mem["swap_used"] / mem["swap_total"] > 0.7:
+        _alert_once("restart", 24, "Mac Clean: time to restart",
+                    f"Your Mac has been on for {int(uptime_seconds() // 86400)} days and swap is {mem['swap_used'] / 2**30:.0f} GB. A restart clears it.")
+    if s["alert_weekly"]:
+        now = time.time()
+        if not s["last_weekly"]:
+            update_settings(last_weekly=now)
+        elif now - s["last_weekly"] >= 7 * 86400:
+            freed = sum(r["freed"] for r in load_history() if r["time"] >= s["last_weekly"])
+            dh = [x for x in load_json(DISK_HISTORY_FILE, []) if x["t"] >= s["last_weekly"]]
+            change = (dh[-1]["free"] - dh[0]["free"]) if len(dh) >= 2 else 0
+            free_now = disk_stats()["free"]
+            msg = f"This week Mac Clean moved {freed / 1e9:.1f} GB to the Trash. Free space now {free_now / 1e9:.0f} GB"
+            msg += f" ({'+' if change >= 0 else '-'}{abs(change) / 1e9:.1f} GB this week)." if dh else "."
+            notify("Mac Clean weekly summary", msg)
+            update_settings(last_weekly=now)
 
 
 # ------------------------------------------------------------------- http ---
@@ -1247,6 +1520,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, load_json(DISK_HISTORY_FILE, []))
         if path == "/api/settings":
             return self._send(200, load_settings())
+        if path == "/api/health":
+            start_job("health", health_info, force=arg("start") == "1", max_age=60)
+            return self._send(200, job_state("health"))
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -1287,7 +1563,16 @@ class Handler(BaseHTTPRequestHandler):
                 kw["autoclean"] = bool(body["autoclean"])
             if body.get("autoclean_days") in (1, 7, 14, 30):
                 kw["autoclean_days"] = body["autoclean_days"]
+            for k in ("alert_cpu", "alert_restart", "alert_weekly"):
+                if k in body:
+                    kw[k] = bool(body[k])
             return self._send(200, update_settings(**kw))
+        if path == "/api/restore":
+            p = body.get("path")
+            try:
+                return self._send(200, restore(float(body.get("time", 0)), p if isinstance(p, str) else None))
+            except (ValueError, TypeError) as e:
+                return self._send(400, {"error": str(e)})
         if path == "/api/autoclean/run":
             return self._send(200, autoclean_run())
         return self._send(404, {"error": "not found"})
