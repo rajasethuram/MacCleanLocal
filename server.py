@@ -17,6 +17,7 @@ Uses only the Python standard library (works on the macOS system Python 3.9).
 import ctypes
 import glob
 import hashlib
+import datetime
 import json
 import os
 import plistlib
@@ -617,13 +618,63 @@ def scan_envs(_params):
     return [f for f in found if not is_protected(f["path"])]
 
 
+def _mdls_dates(paths, attr):
+    """Spotlight date attribute for each path (None when unknown), asked in batches."""
+    out = {}
+    paths = [str(p) for p in paths]
+    for i in range(0, len(paths), 400):
+        chunk = paths[i:i + 400]
+        try:
+            r = subprocess.run(["/usr/bin/mdls", "-name", attr, "-raw", *chunk],
+                               capture_output=True, text=True, timeout=60)
+            vals = r.stdout.split("\0")
+        except (OSError, subprocess.SubprocessError):
+            vals = []
+        for j, p in enumerate(chunk):
+            v = vals[j].strip() if j < len(vals) else ""
+            try:
+                out[p] = datetime.datetime.strptime(v, "%Y-%m-%d %H:%M:%S %z").timestamp()
+            except ValueError:
+                out[p] = None
+    return out
+
+
+def _ago(days):
+    if days < 1:
+        return "today"
+    if days < 60:
+        return f"{days} day{'s' if days != 1 else ''} ago"
+    if days < 730:
+        return f"{days // 30} months ago"
+    return f"{days // 365} years ago"
+
+
 def scan_downloads(params):
+    """Downloads you have not opened for `days` days (macOS records when you last opened a file)."""
     days = int(params.get("days", ["60"])[0])
+    kids = list(_children(HOME / "Downloads"))
+    used = _mdls_dates(kids, "kMDItemLastUsedDate")
+    added = _mdls_dates(kids, "kMDItemDateAdded")
+    now = time.time()
     items = []
-    for p in _children(HOME / "Downloads"):
-        age = _age_days(p)
-        if age is not None and age >= days:
-            items.append(_item(p, f"Not changed for {age} days", False, {"age_days": age}))
+    for p in kids:
+        try:
+            mtime = p.lstat().st_mtime
+        except OSError:
+            continue
+        got = added.get(str(p)) or mtime
+        last = used.get(str(p))
+        idle = int((now - (last or got)) / 86400)  # never opened: count from when it was downloaded
+        if idle < days:
+            continue
+        got_days = int((now - got) / 86400)
+        if last:
+            note = f"Last opened {_ago(idle)} · downloaded {_ago(got_days)}"
+        else:
+            note = f"Never opened · downloaded {_ago(got_days)}"
+        items.append(_item(p, note, False, {"age_days": idle, "unused_days": idle,
+                                            "last_opened": last, "downloaded": got}))
+    items.sort(key=lambda it: -it["unused_days"])
     return items
 
 
@@ -751,6 +802,8 @@ def run_scan(cat, params):
             for i in raw:
                 totals[i["group"]] = totals.get(i["group"], 0) + (0 if i.get("keep") else i["size"])
             raw.sort(key=lambda i: (-totals[i["group"]], i["group"], not i.get("keep")))
+        elif cat == "downloads":
+            raw.sort(key=lambda i: (-i.get("unused_days", 0), -i["size"]))  # longest unused first
         else:
             raw.sort(key=lambda i: i["size"], reverse=True)
         with _scan_lock:

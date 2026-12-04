@@ -93,7 +93,9 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - **Startup Items:** login items and launch agents (turn off or remove).
 - **Uninstaller:** removes an app plus its leftovers.
 - **Space Lens:** treemap of what uses your disk.
-- **Large Files, Duplicates (SHA-256), Old Downloads, Old Project Envs.**
+- **Old Downloads:** files you have not opened for a while (default 60 days), longest unused first, each showing
+  "Last opened 8 months ago" or "Never opened", plus when it was downloaded.
+- **Large Files, Duplicates (SHA-256), Old Project Envs.**
 - **Clean History, Auto-clean & Alerts:** scheduled safe cleaning (off by default).
 
 ## Safety

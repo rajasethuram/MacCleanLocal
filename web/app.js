@@ -7,7 +7,7 @@ const CATS = {
   logs:      { title: "Logs", desc: "Log files in ~/Library/Logs." },
   dev:       { title: "Developer Caches", desc: "npm, pip, Homebrew, Xcode, VS Code / Cursor caches, and Playwright browser versions none of your projects use any more (versions in use are never listed)." },
   envs:      { title: "Old Project Envs", desc: "Python venvs and node_modules in projects on Desktop/Documents. Protected folders are never listed. Nothing pre-selected: pick the projects you no longer use." },
-  downloads: { title: "Old Downloads", desc: "Items in ~/Downloads not changed for a while. Nothing pre-selected." },
+  downloads: { title: "Old Downloads", desc: "Items in ~/Downloads you have not opened for a while (oldest first), with when you last opened each one. Nothing pre-selected." },
   large:     { title: "Large Files", desc: "Big files anywhere in your home folder (Library skipped). Nothing pre-selected." },
   dups:      { title: "Duplicates", desc: "Identical files (same content, checked with SHA-256) over 1 MB in Downloads, Documents and Desktop. The oldest copy of each group is kept; the other copies are pre-selected." },
 };
