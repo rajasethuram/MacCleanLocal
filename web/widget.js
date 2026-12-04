@@ -45,7 +45,7 @@ async function refreshTrash() {
 function recommendation(s) {
   const d = s.disk, m = s.memory;
   if (trash && trash.moved_by_us > 1024 ** 3) return { t: `${fmtBytes(trash.moved_by_us)} waiting in the Trash`, b: "Cleaned items free space only after the Trash is emptied.", action: "trash" };
-  if (d.percent >= 85) return { t: `Disk is ${Math.round(d.percent)}% full`, b: `Only ${fmtBytes(d.free)} free. Run Smart Scan to clear caches and old files.` };
+  if (d.percent >= 85) return { t: `Disk is ${Math.round(d.percent)}% full`, b: `Only ${fmtBytes(d.free)} free. Run Quick Scan to clear caches and old files.` };
   if (m.swap_total && m.swap_used / m.swap_total > 0.7) return { t: `Swap is ${fmtBytes(m.swap_used)}`, b: "Memory pressure is high. Quit heavy apps or restart." };
   if (s.uptime > 7 * 86400) return { t: `Up for ${fmtUptime(s.uptime)}`, b: "A restart clears swap and stuck processes." };
   return { t: "All good", b: "Nothing needs attention right now." };

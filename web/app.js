@@ -173,11 +173,11 @@ function renderRecs(s) {
   const t = state.trash;
   if (t && t.moved_by_us > 1024 ** 3) recs.push({ lvl: "warn", t: `${fmtBytes(t.moved_by_us)} waiting in the Trash`, b: "Cleaned items only free space once the Trash is emptied.", go: "trash", btn: "Review" });
   if (freePct < 15) recs.push({ lvl: "bad", t: `Disk is ${d.percent}% full`, b: `Only ${fmtBytes(d.free)} free. macOS slows down below ~10–15% free.`, go: "smart", btn: "Free Up Space" });
-  if (m.swap_total && m.swap_used / m.swap_total > 0.7) recs.push({ lvl: "warn", t: `Swap is ${fmtBytes(m.swap_used)}`, b: "Memory is under pressure. Quit heavy apps or restart.", go: "memory", btn: "Memory Relief" });
+  if (m.swap_total && m.swap_used / m.swap_total > 0.7) recs.push({ lvl: "warn", t: `Swap is ${fmtBytes(m.swap_used)}`, b: "Memory is under pressure. Quit heavy apps or restart.", go: "memory", btn: "Free Memory" });
   if (s.uptime > 7 * 86400) recs.push({ lvl: "warn", t: `Up for ${fmtUptime(s.uptime)}`, b: "A restart clears swap and stuck processes." });
   const caches = state.scans.caches;
   if (caches && caches.total > 2 * 1024 ** 3) recs.push({ lvl: "warn", t: `User caches are ${fmtBytes(caches.total)}`, b: "Clean app caches you don't need.", go: "caches", btn: "Review" });
-  if (!state.scans.caches) recs.push({ lvl: "good", t: "Run Smart Scan", b: "See how much space caches, logs and old files take.", go: "smart", btn: "Open" });
+  if (!state.scans.caches) recs.push({ lvl: "good", t: "Run Quick Scan", b: "See how much space caches, logs and old files take.", go: "smart", btn: "Open" });
   if (!recs.length) recs.push({ lvl: "good", t: "All good", b: "Nothing needs attention right now." });
   const box = $("#recs");
   box.innerHTML = "";
@@ -300,7 +300,7 @@ $("#sel-all").addEventListener("click", () => {
 });
 $("#sel-none").addEventListener("click", () => { for (const i of state.scans[state.cat]?.items || []) state.selected[i.id] = false; renderCategory(state.cat); updateBar(); });
 
-/* ---------- smart scan ---------- */
+/* ---------- quick scan ---------- */
 $("#smart-btn").addEventListener("click", async () => {
   const btn = $("#smart-btn");
   btn.classList.add("busy"); btn.disabled = true;
@@ -411,7 +411,7 @@ $("#trash-empty").addEventListener("click", async () => {
   loadTrash();
 });
 
-/* ---------- memory relief ---------- */
+/* ---------- free memory ---------- */
 function renderMemStrip(s) {
   const m = s.memory;
   $("#mem-strip").innerHTML = "";
@@ -552,7 +552,7 @@ async function openUninstall(a, row) {
 $("#app-search").addEventListener("input", renderApps);
 $("#apps-refresh").addEventListener("click", () => loadApps(true));
 
-/* ---------- space lens ---------- */
+/* ---------- disk map ---------- */
 const LENS_COLORS = ["#7c5cff", "#4f8cff", "#2fb7a3", "#e0a63a", "#e0607e", "#9a6bd8", "#3fa7d6", "#7cb342", "#d9774b", "#5c6bc0"];
 function squarify(nodes, rect) {
   const out = [];
@@ -675,7 +675,7 @@ $("#ac-run").addEventListener("click", async () => {
 });
 
 /* ---------- start ---------- */
-// Deep links from the menu-bar widget: #smart, #trash, … and #scan (open Smart Scan and run it).
+// Deep links from the menu-bar widget: #smart, #trash, … and #scan (open Quick Scan and run it).
 function routeHash() {
   const h = location.hash.slice(1);
   if (h === "scan") { show("smart"); if (!$("#smart-btn").disabled) $("#smart-btn").click(); }

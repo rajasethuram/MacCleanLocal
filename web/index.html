@@ -16,19 +16,19 @@
     </div>
     <nav id="nav">
       <button data-view="dashboard" class="active"><span class="ico">◉</span>Dashboard</button>
-      <button data-view="smart"><span class="ico">⌕</span>Smart Scan</button>
+      <button data-view="smart"><span class="ico">⌕</span>Quick Scan</button>
       <div class="nav-group">Cleanup</div>
       <button data-view="caches"><span class="ico">▤</span>User Caches<span class="pill" data-pill="caches"></span></button>
       <button data-view="logs"><span class="ico">≡</span>Logs<span class="pill" data-pill="logs"></span></button>
       <button data-view="dev"><span class="ico">{ }</span>Developer Caches<span class="pill" data-pill="dev"></span></button>
       <button data-view="trash"><span class="ico">🗑</span>Trash<span class="pill" id="pill-trash"></span></button>
       <div class="nav-group">Performance</div>
-      <button data-view="memory"><span class="ico">▦</span>Memory Relief</button>
+      <button data-view="memory"><span class="ico">▦</span>Free Memory</button>
       <button data-view="startup"><span class="ico">⏻</span>Startup Items</button>
       <div class="nav-group">Applications</div>
       <button data-view="uninstall"><span class="ico">⊗</span>Uninstaller</button>
       <div class="nav-group">Files</div>
-      <button data-view="lens"><span class="ico">◧</span>Space Lens</button>
+      <button data-view="lens"><span class="ico">◧</span>Disk Map</button>
       <button data-view="large"><span class="ico">▣</span>Large Files<span class="pill" data-pill="large"></span></button>
       <button data-view="dups"><span class="ico">⧉</span>Duplicates<span class="pill" data-pill="dups"></span></button>
       <button data-view="downloads"><span class="ico">↓</span>Old Downloads<span class="pill" data-pill="downloads"></span></button>
@@ -67,9 +67,9 @@
       </div>
     </section>
 
-    <!-- Smart scan -->
+    <!-- Quick scan -->
     <section id="view-smart" class="view" hidden>
-      <header class="view-head"><h1>Smart Scan</h1><p class="muted">Scans caches, logs, developer caches, old project envs and old downloads. Nothing is removed until you confirm.</p></header>
+      <header class="view-head"><h1>Quick Scan</h1><p class="muted">Scans caches, logs, developer caches, old project envs and old downloads. Nothing is removed until you confirm.</p></header>
       <div class="smart-hero">
         <button id="smart-btn" class="scan-btn"><span class="scan-ico">⌕</span><span class="scan-label">Scan</span><span class="scan-sub">One-click review</span></button>
       </div>
@@ -114,7 +114,7 @@
     <!-- Memory -->
     <section id="view-memory" class="view" hidden>
       <header class="view-head row">
-        <div><h1>Memory Relief</h1><p class="muted">Apps using the most memory right now (all their helper processes added up). Quitting asks the app nicely, so it can save first.</p></div>
+        <div><h1>Free Memory</h1><p class="muted">Apps using the most memory right now (all their helper processes added up). Quitting asks the app nicely, so it can save first.</p></div>
         <button class="btn" id="mem-refresh">Refresh</button>
       </header>
       <div class="card strip" id="mem-strip"></div>
@@ -142,10 +142,10 @@
       <div id="app-list" class="list"></div>
     </section>
 
-    <!-- Space Lens -->
+    <!-- Disk Map -->
     <section id="view-lens" class="view" hidden>
       <header class="view-head row">
-        <div><h1>Space Lens</h1><p class="muted">What takes space in your home folder. Click a box to go inside a folder.</p></div>
+        <div><h1>Disk Map</h1><p class="muted">What takes space in your home folder. Click a box to go inside a folder.</p></div>
         <button class="btn" id="lens-rescan">Rescan</button>
       </header>
       <div id="lens-crumbs" class="crumbs"></div>

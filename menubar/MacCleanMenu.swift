@@ -172,10 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 if swapHigh { tip += " · memory pressure high" }
                 self.statusItem.button?.toolTip = tip
                 if diskLow {
-                    self.alert("disk", String(format: "Only %.1f GB free (under 10%%). Open Mac Clean → Smart Scan to free space.", freeGB))
+                    self.alert("disk", String(format: "Only %.1f GB free (under 10%%). Open Mac Clean → Quick Scan to free space.", freeGB))
                 }
                 if swapHigh {
-                    self.alert("swap", String(format: "Swap is %.1f GB (over 90%% full). Quit heavy apps in Mac Clean → Memory Relief, or restart.", swapUsed / 1_073_741_824))
+                    self.alert("swap", String(format: "Swap is %.1f GB (over 90%% full). Quit heavy apps in Mac Clean → Free Memory, or restart.", swapUsed / 1_073_741_824))
                 }
             }
         }.resume()

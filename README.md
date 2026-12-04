@@ -59,19 +59,19 @@ After installing, an icon appears at the top right of your screen, next to Wi-Fi
   or hold ⌘ and drag icons to make room.
 
 ## How to free space (first time)
-1. Click the **✦** icon, then **Free Up Space**. The dashboard opens in your browser and runs **Smart Scan**.
+1. Click the **✦** icon, then **Free Up Space**. The dashboard opens in your browser and runs **Quick Scan**.
 2. Look through the list. Items marked **risky** are not ticked by **Select all safe**: leave them unless you know them.
 3. Click **Clean**. Ticked items move to the **Trash** (nothing is deleted yet).
 4. Use your Mac normally for a day. If something broke, open the Trash, right-click the item, **Put Back**.
 5. When all is fine, click **Empty Trash** (in the widget or on the Trash page). Only now is the space freed.
 
-More space: **Space Lens** shows what is big, **Large Files** and **Duplicates** find old copies,
-**Uninstaller** removes apps you no longer use. Slow Mac: **Memory Relief** quits heavy apps.
+More space: **Disk Map** shows what is big, **Large Files** and **Duplicates** find old copies,
+**Uninstaller** removes apps you no longer use. Slow Mac: **Free Memory** quits heavy apps.
 
 ## Permission prompts (each asked once, only when you first use that feature)
 | Feature | macOS asks for |
 |---|---|
-| Smart Scan, Large Files, Duplicates | Desktop / Documents / Downloads folders |
+| Quick Scan, Large Files, Duplicates | Desktop / Documents / Downloads folders |
 | Trash page | Control Finder (to count and empty the Trash) |
 | Startup Items | Control System Events (to list login items) |
 | Uninstaller | Data from other apps, App Management |
@@ -86,13 +86,13 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 
 **Dashboard pages:**
 - **Dashboard:** live gauges, recommendations, top processes, 30-day free-space chart.
-- **Smart Scan:** all safe categories at once.
+- **Quick Scan:** all safe categories at once.
 - **User Caches, Logs, Developer Caches:** includes Playwright browser versions that no installed Playwright uses.
 - **Trash:** item count and Empty Trash (two clicks, as it is permanent).
-- **Memory Relief:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
+- **Free Memory:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
 - **Startup Items:** login items and launch agents (turn off or remove).
 - **Uninstaller:** removes an app plus its leftovers.
-- **Space Lens:** treemap of what uses your disk.
+- **Disk Map:** treemap of what uses your disk.
 - **Old Downloads:** files you have not opened for a while (default 60 days), longest unused first, each showing
   "Last opened 8 months ago" or "Never opened", plus when it was downloaded.
 - **Large Files, Duplicates (SHA-256), Old Project Envs.**

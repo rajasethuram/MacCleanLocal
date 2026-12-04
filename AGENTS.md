@@ -35,7 +35,7 @@ Then tell the person: look for the ✦ icon with a CPU % in the menu bar (top ri
 
 ## Tell the person about macOS permission prompts (normal, each asked once)
 Nothing is asked at launch. macOS asks only the first time a feature needs it:
-1. Desktop, Documents, Downloads folders: on first Smart Scan / Large Files / Duplicates. Click Allow.
+1. Desktop, Documents, Downloads folders: on first Quick Scan / Large Files / Duplicates. Click Allow.
 2. "Control Finder": on the Trash page (to count/empty the Trash).
 3. "Control System Events": on Startup Items (to list login items).
 4. "Access data from other apps" and "App Management": on the Uninstaller.

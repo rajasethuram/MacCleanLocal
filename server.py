@@ -208,7 +208,7 @@ def register(path):
     return item_id
 
 
-# Generic background jobs (Space Lens folders, installed apps).
+# Generic background jobs (Disk Map folders, installed apps).
 JOBS = {}
 
 
@@ -817,12 +817,12 @@ def run_scan(cat, params):
             SCAN[cat] = {"status": "error", "error": str(e), "items": [], "total": 0}
 
 
-# ------------------------------------------------------------- space lens ---
+# ------------------------------------------------------------- disk map ---
 
 def lens_path(raw):
     p = Path(os.path.realpath(os.path.expanduser(raw or str(HOME))))
     if p != HOME and HOME not in p.parents:
-        raise ValueError("Space Lens only maps your home folder")
+        raise ValueError("Disk Map only maps your home folder")
     if not p.is_dir():
         raise ValueError("Not a folder")
     return p
