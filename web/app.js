@@ -397,22 +397,30 @@ async function loadTrash() {
   $("#trash-free").textContent = state.stats ? fmtBytes(state.stats.disk.free) : "–";
 }
 $("#trash-open").addEventListener("click", () => post("/api/trash/open"));
-$("#trash-empty").addEventListener("click", async () => {
+async function emptyTrash(all) {
   const t = state.trash || {};
-  const ok = await confirmBox({
-    title: "Empty the Trash permanently?",
-    body: `This permanently deletes ${t.count ?? "all"} item(s) in the Trash, including about ${fmtBytes(t.moved_by_us || 0)} moved there by Mac Clean. This can't be undone. Put back anything you still need first.`,
-    ok: "Empty Trash", danger: true,
+  const ok = await confirmBox(all ? {
+    title: "Empty the entire Trash?",
+    body: `This permanently deletes everything in the Trash (${t.count ?? "all"} item(s)), including files you trashed yourself, not just Mac Clean's. This can't be undone.`,
+    ok: "Empty entire Trash", danger: true,
+  } : {
+    title: "Delete Mac Clean's items permanently?",
+    body: `This permanently deletes only the items Mac Clean moved to the Trash (about ${fmtBytes(t.moved_by_us || 0)}). Anything else in your Trash stays. This can't be undone: put back anything you still need first.`,
+    ok: "Delete Mac Clean's items", danger: true,
   });
   if (!ok) return;
-  toast("Emptying the Trash… (macOS may ask to let Mac Clean control Finder: click OK)", 120000);
+  toast("Deleting… (macOS may ask to let Mac Clean control Finder: click OK)", 120000);
   try {
-    const r = await post("/api/trash/empty", { confirm: true });
-    toast(r.ok ? `Trash emptied. Freed ${fmtBytes(r.freed)}.` : `Could not empty: ${r.error}`, 8000);
+    const r = await post("/api/trash/empty", { confirm: true, all: !!all });
+    let msg = r.ok ? `Done. Freed ${fmtBytes(r.freed)}.` : `Could not finish: ${r.error}`;
+    if (r.skipped_old) msg += ` ${r.skipped_old} older item(s) left in the Trash (empty them in Finder).`;
+    toast(msg, 9000);
   } catch (e) { toast(`Could not empty: ${e.message}`); }
   await refreshStats();
   loadTrash();
-});
+}
+$("#trash-empty").addEventListener("click", () => emptyTrash(false));
+$("#trash-empty-all").addEventListener("click", () => emptyTrash(true));
 
 /* ---------- free memory ---------- */
 function renderMemStrip(s) {
@@ -694,13 +702,14 @@ async function loadHistory() {
   box.innerHTML = "";
   if (!h.length) { box.append(el("div", { class: "empty" }, "No cleanups yet.")); return; }
   for (const run of h) {
-    const left = run.items.filter((i) => !i.restored);
+    const left = run.items.filter((i) => !i.restored && !i.purged);
     const allBtn = left.length ? el("button", { class: "btn small", type: "button", onclick: (e) => { e.preventDefault(); putBack(run, null, allBtn); } }, `Put back all (${left.length})`) : el("span", { class: "tag ok" }, "all put back");
     box.append(el("details", { class: "hist" },
       el("summary", {}, el("span", {}, fmtDate(run.time), run.auto ? el("span", { class: "tag ok" }, "auto") : null),
         el("span", { class: "row-actions" }, `${run.items.length} items · ${fmtBytes(run.freed)}`, allBtn)),
       el("ul", {}, run.items.map((i) => {
         const b = i.restored ? el("span", { class: "tag ok" }, "put back")
+          : i.purged ? el("span", { class: "tag" }, "deleted")
           : el("button", { class: "btn small", type: "button", onclick: () => putBack(run, i.path, b) }, "Put back");
         return el("li", { class: "hist-item" }, el("span", {}, `${i.path} (${fmtBytes(i.size)})`), b);
       }))));

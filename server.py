@@ -144,10 +144,29 @@ def load_json(path, default):
         return default
 
 
+def _private_data_dir():
+    """~/.mac_clean_local holds paths of your files: readable by you only (folder 700, files 600)."""
+    DATA_DIR.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(DATA_DIR, 0o700)
+
+
+def tighten_data_permissions():
+    _private_data_dir()
+    for f in DATA_DIR.iterdir():
+        try:
+            if f.is_file():
+                os.chmod(f, 0o600)
+        except OSError:
+            pass
+
+
 def save_json(path, data):
-    DATA_DIR.mkdir(exist_ok=True)
+    _private_data_dir()
     tmp = Path(str(path) + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(data, indent=1))
+    os.chmod(tmp, 0o600)  # in case the .tmp file already existed with wider permissions
     os.replace(tmp, path)
 
 
@@ -1086,17 +1105,73 @@ def _as_str(s):
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _admin_take_ownership(app_path):
-    """Show the standard macOS admin dialog (password / Touch ID) to make a system-owned app yours,
-    so it can then be moved to the Trash like any other file. Mac Clean never sees the password."""
-    user = os.environ.get("USER") or HOME.name
-    script = ('do shell script "/usr/sbin/chown -R " & quoted form of "%s" & " " & quoted form of "%s" '
-              'with prompt "Mac Clean needs your admin password to move %s to the Trash." '
-              'with administrator privileges') % (_as_str(user), _as_str(app_path), _as_str(Path(app_path).name))
+_TRASH_MOVED = re.compile(r'^# Moved ".*" to "(.*)"\s*$', re.M)
+
+
+def _trash(path):
+    """Move one path to the Trash. Returns (completed process, the exact name it got in the Trash or None).
+    The name matters: the Trash renames clashes ("x.txt 13-21-58-359.txt"), and Put back / Empty must only
+    ever touch the item Mac Clean itself put there."""
+    r = subprocess.run([TRASH_BIN, "-v", path], capture_output=True, text=True, timeout=900)
+    m = _TRASH_MOVED.search(r.stdout or "")
+    return r, (Path(m.group(1)).name if m else None)
+
+
+def _admin_run(shell_cmd, prompt):
+    """Run one shell command through the standard macOS admin dialog (password / Touch ID).
+    Mac Clean never sees the password. Returns an error text, or "" on success."""
+    script = 'do shell script "%s" with prompt "%s" with administrator privileges' % (_as_str(shell_cmd), _as_str(prompt))
     r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         return "Cancelled" if "-128" in r.stderr else (r.stderr.strip()[:200] or "Admin step failed")
     return ""
+
+
+def _owner_snapshot(root):
+    """Owner (uid, gid) of the app bundle and everything inside it, read before changing anything."""
+    snap = {}
+    st = os.lstat(root)
+    snap[root] = (st.st_uid, st.st_gid)
+    for d, dirs, files in os.walk(root, followlinks=False):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            try:
+                st = os.lstat(p)
+                snap[p] = (st.st_uid, st.st_gid)
+            except OSError:
+                pass
+    return snap
+
+
+def _admin_restore_owners(root, snap):
+    """Put back the exact owners recorded by _owner_snapshot (one admin prompt)."""
+    from collections import Counter
+    import shlex
+    common = Counter(snap.values()).most_common(1)[0][0]
+    cmds = ["/usr/sbin/chown -R %d:%d %s" % (common[0], common[1], shlex.quote(root))]
+    cmds += ["/usr/sbin/chown -h %d:%d %s" % (u, g, shlex.quote(p)) for p, (u, g) in snap.items() if (u, g) != common]
+    return _admin_run(" && ".join(cmds),
+                      "Mac Clean could not move %s to the Trash. Enter your password to give it back its original owner."
+                      % Path(root).name)
+
+
+def _admin_trash_app(app_path):
+    """Trash a system-owned app: record its owners, take ownership (admin dialog), trash it as you.
+    If the Trash step then fails, the original owners are put back so the app is left exactly as it was.
+    Returns (trash process or None, trash name, error text)."""
+    user = os.environ.get("USER") or HOME.name
+    import shlex
+    snap = _owner_snapshot(app_path)
+    err = _admin_run("/usr/sbin/chown -R %s %s" % (shlex.quote(user), shlex.quote(app_path)),
+                     "Mac Clean needs your admin password to move %s to the Trash." % Path(app_path).name)
+    if err:
+        return None, None, err
+    r, name = _trash(app_path)
+    if r.returncode == 0 and not os.path.lexists(app_path):
+        return r, name, ""
+    undo = _admin_restore_owners(app_path, snap)
+    why = (r.stderr or r.stdout or "Could not move to Trash").strip()[:200]
+    return r, None, why + (" (original owner restored)" if not undo else " (could not restore original owner: %s)" % undo)
 
 
 def clean(ids, auto=False):
@@ -1114,17 +1189,20 @@ def clean(ids, auto=False):
             failed.append({"id": item_id, "path": path, "error": "Already gone"})
             continue
         size = du_bytes(path)
-        r = subprocess.run([TRASH_BIN, path], capture_output=True, text=True, timeout=900)
+        try:
+            ino = os.lstat(path).st_ino  # identity check before Put back / Empty ever touch it again
+        except OSError:
+            ino = None
+        r, trash_name = _trash(path)
         p = _norm(path)
         if os.path.lexists(path) and not auto and p.suffix == ".app" and p.parent == Path("/Applications"):
-            # System-owned app (installed by a .pkg or the App Store): ask for admin rights the macOS way, then retry.
-            admin_err = _admin_take_ownership(str(p))
+            # System-owned app (installed by a .pkg or the App Store): ask for admin rights the macOS way.
+            r, trash_name, admin_err = _admin_trash_app(str(p))
             if admin_err:
                 failed.append({"id": item_id, "path": path, "error": admin_err})
                 continue
-            r = subprocess.run([TRASH_BIN, path], capture_output=True, text=True, timeout=900)
         if r.returncode == 0 and not os.path.lexists(path):
-            moved.append({"id": item_id, "path": path, "size": size})
+            moved.append({"id": item_id, "path": path, "size": size, "trash_name": trash_name, "ino": ino})
             with _scan_lock:
                 ITEM_INDEX.pop(item_id, None)
         else:
@@ -1136,7 +1214,8 @@ def clean(ids, auto=False):
         with _hist_lock:
             h = load_history()
             h.append({"time": time.time(), "freed": sum(m["size"] for m in moved), "auto": auto,
-                      "items": [{"path": m["path"], "size": m["size"]} for m in moved]})
+                      "items": [{"path": m["path"], "size": m["size"], "trash_name": m["trash_name"], "ino": m["ino"]}
+                                for m in moved]})
             save_json(HISTORY_FILE, h[-300:])
         with _scan_lock:
             gone = {m["id"] for m in moved}
@@ -1169,12 +1248,130 @@ def trash_info(fresh=False, want_count=False):
             _trash_count["busy"] = True
             threading.Thread(target=_refresh_trash_count, daemon=True).start()
         count = _trash_count["value"]
+    moved = sum(i["size"] for _, i in _ours_in_trash())
+    return {"count": count, "moved_by_us": moved, "last_empty": load_settings()["last_trash_empty"] or None}
+
+
+def _ours_in_trash():
+    """(run, item) pairs Mac Clean moved to the Trash that are still there as far as it knows:
+    not put back, not deleted by Mac Clean, and not older than the last time the whole Trash was emptied."""
     since = load_settings()["last_trash_empty"]
-    moved = sum(h["freed"] for h in load_history() if h["time"] > since)
-    return {"count": count, "moved_by_us": moved, "last_empty": since or None}
+    return [(r, i) for r in load_history() if r["time"] > since
+            for i in r.get("items", []) if not i.get("restored") and not i.get("purged")]
+
+
+def _mark_items(key, done):
+    """Stamp history items (matched by run time + path) with key = now."""
+    if not done:
+        return
+    with _hist_lock:
+        h = load_history()
+        for r in h:
+            for i in r.get("items", []):
+                if (round(r["time"], 3), i["path"]) in done:
+                    i[key] = time.time()
+        save_json(HISTORY_FILE, h)
+
+
+def _delete_tree(p):
+    def unlock(func, path, _exc):
+        os.chmod(path, 0o700)
+        func(path)
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p, onerror=unlock)
+    else:
+        os.remove(p)
+
+
+def empty_ours():
+    """Permanently delete only the items Mac Clean itself put in the Trash, found by the exact name the Trash
+    gave each one. Everything else you trashed stays. Finder takes each item out of the Trash into a fresh
+    folder, then Mac Clean deletes exactly that item."""
+    before = disk_stats()["free"]
+    with _restore_lock:
+        names = set(_trash_names())
+        ours = _ours_in_trash()
+        deleted, gone, skipped, failed = set(), set(), 0, []
+        stage = None
+        for run, it in ours:
+            key = (round(run["time"], 3), it["path"])
+            tn = it.get("trash_name")
+            if not tn:
+                base = Path(it["path"]).name
+                if any(n == base or n.startswith(base + " ") for n in names):
+                    skipped += 1      # cleaned by an older version: no exact name, so never guess or delete
+                else:
+                    gone.add(key)     # nothing like it in the Trash any more: just stop counting it
+                continue
+            if tn not in names:
+                gone.add(key)         # already emptied or taken out by you
+                continue
+            if stage is None:
+                stage = _fresh_stage()
+                if not stage:
+                    return {"ok": False, "error": "Could not create a working folder"}
+            if not _finder_move_from_trash(tn, stage) or not os.path.lexists(stage / tn):
+                failed.append(it["path"])
+                continue
+            if not _same_item(stage / tn, it):
+                _trash(str(stage / tn))   # not ours (same name, different file): straight back to the Trash
+                gone.add(key)
+                continue
+            try:
+                _delete_tree(stage / tn)
+                deleted.add(key)
+                names.discard(tn)
+            except OSError as e:
+                failed.append("%s (%s)" % (it["path"], e.strerror))
+        if stage:
+            _remove_stage(stage)      # only removed when empty; anything left is shown to you, never deleted
+        _mark_items("purged", deleted | gone)
+    trash_info(fresh=True)
+    time.sleep(1)
+    res = {"ok": not failed, "freed": max(0, disk_stats()["free"] - before), "deleted": len(deleted),
+           "skipped_old": skipped, "failed": failed[:20]}
+    if failed:
+        res["error"] = "%d item(s) could not be deleted" % len(failed)
+        if stage and stage.exists():
+            res["error"] += "; they are in %s" % stage
+    return res
+
+
+def _same_item(p, it):
+    """True when p is the very file/folder Mac Clean trashed (same inode; moves within a disk keep it)."""
+    if it.get("ino") is None:
+        return False
+    try:
+        return os.lstat(p).st_ino == it["ino"]
+    except OSError:
+        return False
+
+
+def _remove_stage(d):
+    """Remove a working folder only if nothing but Finder's .DS_Store is left in it."""
+    try:
+        ds = d / ".DS_Store"
+        if ds.exists() and [x.name for x in d.iterdir()] == [".DS_Store"]:
+            ds.unlink()
+        d.rmdir()
+    except OSError:
+        pass
+
+
+def _fresh_stage():
+    # Finder can't write into hidden folders or some Library folders, so use a new visible folder.
+    for parent in (APP_DIR, HOME / "Downloads"):
+        d = parent / ("Mac Clean emptying %d" % int(time.time() * 1000))
+        try:
+            d.mkdir()
+            return d
+        except OSError:
+            continue
+    return None
 
 
 def empty_trash():
+    """Empty the whole Trash, including things you trashed yourself (only when you choose that explicitly)."""
     before = disk_stats()["free"]
     r = subprocess.run(["osascript", "-e", 'with timeout of 900 seconds\ntell application "Finder" to empty trash\nend timeout'],
                        capture_output=True, text=True, timeout=960)
@@ -1263,32 +1460,32 @@ def _finder_move_from_trash(name, folder):
     return r.returncode == 0
 
 
-def _put_back(path, names):
-    """Move one item Mac Clean trashed back to where it was. Returns an error text or None."""
-    dest = Path(path)
+def _put_back(it, names):
+    """Move one item Mac Clean trashed back to where it was. Returns an error text or None.
+    Only the exact Trash name Mac Clean recorded is used, and the item must be the same file (inode) before it
+    is put back, so something else you trashed with a similar name is never moved."""
+    dest = Path(it["path"])
     if os.path.lexists(dest):
-        return None  # already back
-    base = dest.name
-    cands = [n for n in names if n == base] or [n for n in names if n.startswith(base + " ")]
-    if not cands:
+        return "Something is already at %s; left the Trash item where it is" % dest
+    name = it.get("trash_name")
+    if not name:
+        return "Cleaned by an older Mac Clean version: open the Trash in Finder, right-click it, Put Back"
+    if name not in names:
         return "Not in the Trash any more (the Trash was emptied)"
-    name = cands[-1]
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if _finder_move_from_trash(name, dest.parent) and os.path.lexists(dest.parent / name):
-        if name != base:
-            os.rename(dest.parent / name, dest)
-    else:
-        # Finder may not write into some Library folders: bring it to Downloads first, then move it ourselves.
-        stage = HOME / "Downloads" / "Mac Clean restore"
-        stage.mkdir(exist_ok=True)
-        if not _finder_move_from_trash(name, stage):
+    stage = _fresh_stage()
+    if not stage:
+        return "Could not create a working folder"
+    try:
+        if not _finder_move_from_trash(name, stage) or not os.path.lexists(stage / name):
             return "Finder could not take it out of the Trash (allow Mac Clean Menu to control Finder)"
+        names.remove(name)
+        if not _same_item(stage / name, it):
+            _trash(str(stage / name))
+            return "The Trash item with that name is a different file now; left it in the Trash"
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(stage / name), str(dest))
-        try:
-            stage.rmdir()
-        except OSError:
-            pass
-    names.remove(name)
+    finally:
+        _remove_stage(stage)
     return None if os.path.lexists(dest) else "Could not put it back"
 
 
@@ -1299,13 +1496,13 @@ def restore(run_time, path=None):
         run = next((r for r in h if abs(r["time"] - float(run_time)) < 0.001), None)
         if not run:
             raise ValueError("Unknown clean run")
-        todo = [i for i in run["items"] if not i.get("restored") and (path is None or i["path"] == path)]
+        todo = [i for i in run["items"] if not i.get("restored") and not i.get("purged") and (path is None or i["path"] == path)]
         if not todo:
             raise ValueError("Nothing to put back")
         names = _trash_names()
         done, failed = [], []
         for it in todo:
-            err = _put_back(it["path"], names)
+            err = _put_back(it, names)
             if err:
                 failed.append({"path": it["path"], "error": err})
             else:
@@ -1550,7 +1747,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/trash/empty":
             if body.get("confirm") is not True:
                 return self._send(400, {"error": "confirm required"})
-            return self._send(200, empty_trash())
+            # Default: only what Mac Clean put there. The whole Trash only when the page asks for it explicitly.
+            return self._send(200, empty_trash() if body.get("all") is True else empty_ours())
         if path == "/api/apps/quit":
             return self._send(200, quit_app(str(body.get("id", ""))))
         if path == "/api/startup/toggle":
@@ -1581,6 +1779,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not os.path.exists(TRASH_BIN):
         raise SystemExit("/usr/bin/trash not found (needs macOS 15 or later).")
+    tighten_data_permissions()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=background_loop, daemon=True).start()
     url = f"http://127.0.0.1:{PORT}/"

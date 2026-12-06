@@ -79,7 +79,7 @@ async function drawStats() {
   const bd = document.createElement("div"); bd.className = "rec-body"; bd.textContent = rec.b;
   box.append(t, bd);
   const free = $("#free");
-  if (!free.dataset.armed) free.textContent = rec.action === "trash" ? "Empty Trash" : "Free Up Space";
+  if (!free.dataset.armed) free.textContent = rec.action === "trash" ? "Delete cleaned items" : "Free Up Space";
   free.dataset.action = rec.action || "scan";
   const h = Math.ceil(document.querySelector(".w").getBoundingClientRect().height);
   if (h !== drawStats.lastH) { drawStats.lastH = h; native({ type: "size", h }); }

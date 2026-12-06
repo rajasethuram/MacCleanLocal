@@ -50,7 +50,7 @@ After installing, an icon appears at the top right of your screen, next to Wi-Fi
 ```
 - **Hover** over it to see which problem it is ("disk almost full" or "memory pressure high").
 - **Click** it to open the widget: CPU, memory, disk and battery rings, network speed, uptime, swap,
-  one recommendation and a **Free Up Space** / **Empty Trash** button.
+  one recommendation and a **Free Up Space** / **Delete cleaned items** button.
 - With a warning you also get a Mac notification, at most once every 6 hours.
 - If you answered **y** to "start at login", it appears by itself every time you turn on your Mac.
   If not: open `~/Applications/MacCleanLocal/Mac Clean Menu.app`, or add it in
@@ -63,7 +63,8 @@ After installing, an icon appears at the top right of your screen, next to Wi-Fi
 2. Look through the list. Items marked **risky** are not ticked by **Select all safe**: leave them unless you know them.
 3. Click **Clean**. Ticked items move to the **Trash** (nothing is deleted yet).
 4. Use your Mac normally for a day. If something broke, open **Clean History** and click **Put back**.
-5. When all is fine, click **Empty Trash** (in the widget or on the Trash page). Only now is the space freed.
+5. When all is fine, click **Delete cleaned items** (widget) or **Delete Mac Clean's items** (Trash page).
+   Only now is the space freed. Only what Mac Clean moved is deleted: other things in your Trash stay.
 
 More space: **Disk Map** shows what is big, **Large Files** and **Duplicates** find old copies,
 **Uninstaller** removes apps you no longer use. Slow Mac: **Free Memory** quits heavy apps.
@@ -81,14 +82,14 @@ Nothing is asked when the app starts.
 
 ## What it does
 **Menu-bar widget:** live CPU / memory / disk / battery gauges, network speed, uptime, swap, one recommendation,
-**Free Up Space** (or **Empty Trash** when cleaned files are waiting), Open Mac Clean, Quit.
+**Free Up Space** (or **Delete cleaned items** when cleaned files are waiting), Open Mac Clean, Quit.
 Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is under 10% free or swap is over 90% full.
 
 **Dashboard pages:**
 - **Dashboard:** live gauges, recommendations, top processes, 30-day free-space chart.
 - **Quick Scan:** all safe categories at once.
 - **User Caches, Logs, Developer Caches:** includes Playwright browser versions that no installed Playwright uses.
-- **Trash:** item count and Empty Trash (two clicks, as it is permanent).
+- **Trash:** item count, **Delete Mac Clean's items** (only what it moved) or **Empty entire Trash** (everything, asks first).
 - **Hidden Space:** big things most cleaners miss: iPhone/iPad backups, Xcode device files and simulators,
   Android emulators, the Docker disk image. Nothing pre-selected; each shows what it is and how old it is.
 - **Free Memory:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
@@ -116,6 +117,10 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - "Select all safe" skips items marked risky (e.g. Apple caches, Playwright browsers in use).
 - Never quits, disables or removes security / IT-management software (VPN, endpoint protection, MDM, remote support).
 - Every app it quits is logged in `~/.mac_clean_local/quit_log.json`.
+- **Put back** and **Delete Mac Clean's items** use the exact name each item got in the Trash and check it is still the
+  same file, so nothing you trashed yourself is ever moved or deleted.
+- Uninstalling a system-owned app: if the app can't be moved to the Trash after your password, its original owners are put back.
+- `~/.mac_clean_local/` and its files are readable only by you (folder 700, files 600).
 
 ## Privacy
 - Listens on `127.0.0.1:8765` only, with a per-run token and Host-header check. Other devices cannot reach it.
