@@ -5,7 +5,7 @@ Follow these steps exactly. Do not change any code. Do not run anything else fro
 
 ## What it is
 A local Mac cleaner: Python standard-library server on `127.0.0.1:8765` + web UI + a Swift menu-bar widget.
-It makes no internet requests, collects no data, and never deletes files (it moves them to the Trash).
+It makes no internet requests on its own (only an optional speed test the person clicks), collects no data, and never deletes files (it moves them to the Trash).
 
 ## Requirements
 - macOS 15 (Sequoia) or newer: check with `sw_vers -productVersion`.

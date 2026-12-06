@@ -13,7 +13,7 @@ const CATS = {
   dups:      { title: "Duplicates", desc: "Identical files (same content, checked with SHA-256) over 1 MB in Downloads, Documents and Desktop. The oldest copy of each group is kept; the other copies are pre-selected." },
 };
 const SMART_CATS = ["caches", "logs", "dev", "envs", "downloads"];
-const PAGES = ["dashboard", "smart", "category", "trash", "memory", "startup", "health", "uninstall", "lens", "history", "settings"];
+const PAGES = ["dashboard", "smart", "category", "trash", "speed", "network", "memory", "startup", "health", "uninstall", "lens", "history", "settings"];
 
 const state = { view: "dashboard", cat: null, scans: {}, selected: {}, stats: null, trash: null, lensPath: null, apps: null };
 
@@ -122,7 +122,8 @@ function show(view) {
   const isCat = view in CATS;
   for (const v of PAGES) $(`#view-${v}`).hidden = !(v === view || (v === "category" && isCat));
   if (isCat) openCategory(view);
-  ({ trash: loadTrash, memory: loadMemory, startup: loadStartup, health: () => loadHealth(false), uninstall: loadApps, lens: () => loadLens(state.lensPath),
+  if (view !== "network") clearInterval(state.netTimer);
+  ({ trash: loadTrash, speed: loadSpeed, network: loadNetwork, memory: loadMemory, startup: loadStartup, health: () => loadHealth(false), uninstall: loadApps, lens: () => loadLens(state.lensPath),
      history: loadHistory, settings: loadSettings, dashboard: loadDiskChart })[view]?.();
   if (view === "dashboard" && state.stats) renderStats(state.stats);
   updateBar();
@@ -176,7 +177,7 @@ function renderRecs(s) {
   if (t && t.moved_by_us > 1024 ** 3) recs.push({ lvl: "warn", t: `${fmtBytes(t.moved_by_us)} waiting in the Trash`, b: "Cleaned items only free space once the Trash is emptied.", go: "trash", btn: "Review" });
   if (freePct < 15) recs.push({ lvl: "bad", t: `Disk is ${d.percent}% full`, b: `Only ${fmtBytes(d.free)} free. macOS slows down below ~10–15% free.`, go: "smart", btn: "Free Up Space" });
   if (m.swap_total && m.swap_used / m.swap_total > 0.7) recs.push({ lvl: "warn", t: `Swap is ${fmtBytes(m.swap_used)}`, b: "Memory is under pressure. Quit heavy apps or restart.", go: "memory", btn: "Free Memory" });
-  if (s.uptime > 7 * 86400) recs.push({ lvl: "warn", t: `Up for ${fmtUptime(s.uptime)}`, b: "A restart clears swap and stuck processes." });
+  if (s.restart?.advise) recs.push({ lvl: "bad", t: "Restart to speed up", b: `Your Mac is ${s.restart.reason}. A restart clears memory and swap.`, go: "speed", btn: "Speed Up" });
   const caches = state.scans.caches;
   if (caches && caches.total > 2 * 1024 ** 3) recs.push({ lvl: "warn", t: `User caches are ${fmtBytes(caches.total)}`, b: "Clean app caches you don't need.", go: "caches", btn: "Review" });
   if (!state.scans.caches) recs.push({ lvl: "good", t: "Run Quick Scan", b: "See how much space caches, logs and old files take.", go: "smart", btn: "Open" });
@@ -468,6 +469,8 @@ async function loadMemory() {
 $("#mem-refresh").addEventListener("click", loadMemory);
 
 /* ---------- startup items ---------- */
+const impactText = (a) => a.running ? `Running now · ${fmtBytes(a.mem)} memory · ${(a.cpu || 0).toFixed(1)}% CPU` : "Not running now";
+const impactTag = (a) => a.heavy ? el("span", { class: "tag warn" }, "heavy") : null;
 async function loadStartup() {
   for (const id of ["#st-login", "#st-user", "#st-system"]) { $(id).innerHTML = ""; }
   $("#st-login").append(spinner("Reading… (macOS may ask to let Mac Clean control System Events: click OK)"));
@@ -477,6 +480,8 @@ async function loadStartup() {
   login.innerHTML = "";
   if (d.login == null) login.append(el("div", { class: "empty" }, "Couldn't read login items. Allow Mac Clean under System Settings → Privacy & Security → Automation → System Events."));
   else if (!d.login.length) login.append(el("div", { class: "empty" }, "No login items."));
+  const heavyFirst = (a, b) => (b.mem || 0) - (a.mem || 0) || (b.cpu || 0) - (a.cpu || 0);
+  (d.login || []).sort(heavyFirst); d.user.sort(heavyFirst); d.system.sort(heavyFirst);
   for (const li of d.login || []) {
     const b = el("button", { class: "btn small" }, "Remove");
     if (li.security) { b.disabled = true; b.textContent = "Locked"; }
@@ -486,7 +491,8 @@ async function loadStartup() {
       loadStartup();
     });
     login.append(el("div", { class: "row-item st-row" }, el("div", { class: "app-ico" }, li.name.slice(0, 1)),
-      el("div", {}, el("div", { class: "row-name" }, li.name, li.security ? el("span", { class: "tag" }, "IT / security") : null), el("div", { class: "row-path" }, li.path)), b));
+      el("div", {}, el("div", { class: "row-name" }, li.name, li.security ? el("span", { class: "tag" }, "IT / security") : null, impactTag(li)),
+        el("div", { class: "row-note" }, impactText(li)), el("div", { class: "row-path" }, li.path)), b));
   }
   const agentRow = (a, editable) => {
     let ctl;
@@ -501,7 +507,8 @@ async function loadStartup() {
       });
     }
     return el("div", { class: "row-item st-row" }, el("div", { class: "app-ico" }, a.kind === "Daemon" ? "D" : "A"),
-      el("div", {}, el("div", { class: "row-name" }, a.label), el("div", { class: "row-path" }, a.program || a.plist)), ctl);
+      el("div", {}, el("div", { class: "row-name" }, a.label, impactTag(a)), el("div", { class: "row-note" }, impactText(a)),
+        el("div", { class: "row-path" }, a.program || a.plist)), ctl);
   };
   const user = $("#st-user");
   user.innerHTML = "";
@@ -512,6 +519,146 @@ async function loadStartup() {
   d.system.forEach((a) => sys.append(agentRow(a, false)));
 }
 $("#startup-refresh").addEventListener("click", loadStartup);
+
+/* ---------- speed up ---------- */
+async function restartMac() {
+  const ok = await confirmBox({
+    title: "Restart the Mac now?",
+    body: "Every app is asked to quit, including terminals and anything running in them (for example Claude Code sessions). Apps with unsaved work ask you first and can cancel the restart. Save your work before you continue.",
+    ok: "Restart", danger: true,
+  });
+  if (!ok) return;
+  const r = await post("/api/restart", { confirm: true });
+  toast(r.ok ? "Restarting… (an app with unsaved work may ask first)" : `Couldn't restart: ${r.error || "allow Mac Clean to control System Events"}`, 8000);
+}
+function familyRow(g, extra) {
+  const top = extra.top || 1;
+  return el("div", { class: "row-item mem-row" },
+    el("div", { class: "app-ico" }, g.name.slice(0, 1)),
+    el("div", {}, el("div", { class: "row-name" }, g.name, g.security ? el("span", { class: "tag" }, "IT / security · locked") : null,
+        g.front ? el("span", { class: "tag ok" }, "in front") : null, g.background_busy && !g.security ? el("span", { class: "tag warn" }, "busy in background") : null),
+      el("div", { class: "row-note" }, `${g.procs} process${g.procs === 1 ? "" : "es"} · ${g.cpu.toFixed(0)}% CPU · ${fmtBytes(g.mem)} memory`),
+      el("div", { class: "meter" }, el("span", { style: `width:${Math.max(2, (100 * g.cpu) / top)}%` }))),
+    extra.btn || el("span"),
+    el("div", { class: "row-size" }, `${g.cpu.toFixed(0)}%`));
+}
+async function loadSpeed() {
+  const s = state.stats || await api("/api/stats");
+  const rs = $("#speed-restart");
+  rs.innerHTML = "";
+  const r = s.restart || {};
+  const btn = el("button", { class: "btn small" + (r.advise ? " primary" : ""), onclick: restartMac }, "Restart…");
+  rs.append(el("div", { class: `rec ${r.advise ? "bad" : "good"}` },
+    el("div", {}, el("div", { class: "rec-title" }, r.advise ? "Restart to speed up" : "No restart needed"),
+      el("div", { class: "rec-body" }, r.advise ? `Your Mac is ${r.reason}. A restart clears memory and swap, and is the single biggest speed-up right now.`
+        : `On for ${fmtUptime(s.uptime)}, swap ${r.swap_pct ?? 0}% full.`)), btn));
+  const bg = $("#speed-bg"), tools = $("#speed-tools"), tabs = $("#speed-tabs");
+  for (const x of [bg, tools]) { x.innerHTML = ""; x.append(spinner("Reading…")); }
+  const h = await api("/api/hogs");
+  bg.innerHTML = "";
+  const busy = h.apps.filter((g) => g.cpu >= 1 || g.mem > 500 * 1024 ** 2).slice(0, 10);
+  const top = Math.max(1, ...busy.map((g) => g.cpu));
+  if (!busy.length) bg.append(el("div", { class: "empty" }, "Nothing busy. "));
+  for (const g of busy) {
+    let btn = null;
+    if (!g.security && !g.front && g.background_busy) btn = el("button", { class: "btn small", onclick: () => show("memory") }, "Quit in Free Memory");
+    bg.append(familyRow(g, { top, btn }));
+  }
+  tabs.innerHTML = "";
+  if (!h.tabs.length) tabs.append(el("span", {}, "No Chromium browsers open (Safari and Firefox aren't counted)."));
+  for (const t of h.tabs) tabs.append(el("span", {}, el("b", {}, t.browser), `${t.count} tab/extension processes`));
+  tools.innerHTML = "";
+  if (!h.tools.length) tools.append(el("div", { class: "empty" }, "None using much."));
+  const ttop = Math.max(1, ...h.tools.map((g) => g.cpu));
+  for (const g of h.tools) tools.append(familyRow(g, { top: ttop }));
+  $("#pill-speed").textContent = r.advise ? "!" : "";
+  loadSpotlight(false);
+}
+async function loadSpotlight(force) {
+  const list = $("#spot-list");
+  list.innerHTML = "";
+  list.append(spinner("Looking for generated-file folders in your projects…"));
+  let j = await api(`/api/spotlight${force ? "?start=1" : ""}`);
+  while (j.status === "scanning") { await sleep(800); j = await api("/api/spotlight"); }
+  list.innerHTML = "";
+  if (j.status === "error") { list.append(el("div", { class: "empty" }, j.error)); return; }
+  const d = j.result;
+  list.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, "⌕"),
+    el("div", {}, el("div", { class: "row-name" }, `Spotlight: ${d.status.replace(/\.$/, "")}`),
+      el("div", { class: "row-note" }, `Indexing uses ${d.cpu}% CPU right now · ${d.folders.length} folder(s) with about ${d.total_files.toLocaleString()} generated files found`)), el("span"), el("span")));
+  for (const f of d.folders.slice(0, 25)) {
+    list.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, "▤"),
+      el("div", {}, el("div", { class: "row-name" }, f.path.split("/").slice(-2).join("/")), el("div", { class: "row-path" }, f.path)),
+      el("button", { class: "btn small", onclick: () => post("/api/spotlight/open", { id: f.id }) }, "Exclude…"),
+      el("div", { class: "row-size" }, f.files >= 50000 ? "50k+ files" : `${f.files.toLocaleString()} files`)));
+  }
+}
+$("#speed-refresh").addEventListener("click", () => { refreshStats().then(loadSpeed); });
+
+/* ---------- network ---------- */
+const mbps = (bytesPerSec) => `${((bytesPerSec * 8) / 1e6).toFixed(bytesPerSec * 8 >= 1e7 ? 0 : 2)} Mbps`;
+function sigLabel(dbm) {
+  if (dbm == null) return "–";
+  return dbm >= -55 ? "Excellent" : dbm >= -67 ? "Good" : dbm >= -75 ? "Fair" : "Weak";
+}
+async function loadNetwork() {
+  const cards = $("#net-cards");
+  cards.innerHTML = "";
+  cards.append(spinner("Reading your connection…"));
+  const n = await api("/api/network");
+  const w = n.wifi || {};
+  cards.innerHTML = "";
+  const card = (label, big, sub) => el("div", { class: "card stat" }, el("div", { class: "muted" }, label), el("div", { class: "big" }, big), el("div", { class: "muted small" }, sub || ""));
+  cards.append(card("Connected through", n.active || n.interface || "–", n.interface || ""));
+  if (w.connected) {
+    cards.append(card("Wi-Fi band", w.band, `channel ${w.channel} · ${w.width || "?"} MHz · ${w.standard || ""}`));
+    cards.append(card("Link speed", `${w.rate ?? "–"} Mbps`, `this Mac supports ${w.supports || "?"}`));
+    cards.append(card("Signal", sigLabel(w.signal), `${w.signal ?? "–"} dBm (noise ${w.noise ?? "–"} dBm)`));
+  }
+  const adv = $("#net-advice");
+  adv.innerHTML = "";
+  for (const a of n.advice) adv.append(el("div", { class: `rec ${a.lvl}` }, el("div", {}, el("div", { class: "rec-title" }, a.t), el("div", { class: "rec-body" }, a.b))));
+  $("#net-note").textContent = n.note;
+  const sv = $("#net-services");
+  sv.innerHTML = "";
+  n.services.forEach((x, i) => sv.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, String(i + 1)),
+    el("div", {}, el("div", { class: "row-name" }, x.name, x.device === n.interface ? el("span", { class: "tag ok" }, "in use") : null), el("div", { class: "row-path" }, x.device || "")), el("span"), el("span"))));
+  loadUsage();
+  clearInterval(state.netTimer);
+  state.netTimer = setInterval(() => { if (state.view === "network" && !document.hidden) loadUsage(); }, 4000);
+}
+async function loadUsage() {
+  if (state.usageBusy) return;
+  state.usageBusy = true;
+  try {
+    const rows = await api("/api/network/usage");
+    const box = $("#net-usage");
+    box.innerHTML = "";
+    if (!rows.length) box.append(el("div", { class: "empty" }, "Nothing is using the network this second."));
+    const top = Math.max(1, ...rows.map((r) => r.down + r.up));
+    for (const r of rows.slice(0, 10)) box.append(el("div", { class: "row-item mem-row" }, el("div", { class: "app-ico" }, r.name.slice(0, 1)),
+      el("div", {}, el("div", { class: "row-name" }, r.name), el("div", { class: "row-note" }, `↓ ${mbps(r.down)} · ↑ ${mbps(r.up)}`),
+        el("div", { class: "meter" }, el("span", { style: `width:${Math.max(2, (100 * (r.down + r.up)) / top)}%` }))),
+      el("span"), el("div", { class: "row-size" }, `${fmtBytes(r.down + r.up)}/s`)));
+  } catch (e) { /* ignore */ }
+  state.usageBusy = false;
+}
+$("#net-refresh").addEventListener("click", loadNetwork);
+$("#net-speed").addEventListener("click", async () => {
+  const b = $("#net-speed"), out = $("#net-speed-out");
+  b.disabled = true; b.textContent = "Testing… (about 20 s)";
+  out.innerHTML = "";
+  out.append(spinner("Measuring download, upload and responsiveness…"));
+  let j = await post("/api/speedtest");
+  while (j.status === "scanning") { await sleep(1000); j = await api("/api/speedtest"); }
+  out.innerHTML = "";
+  if (j.status === "done") {
+    const r = j.result;
+    out.append(el("span", {}, el("b", {}, "↓"), `${r.down_mbps} Mbps`), el("span", {}, el("b", {}, "↑"), `${r.up_mbps} Mbps`),
+      el("span", {}, el("b", {}, "Responsiveness"), r.rpm ? `${r.rpm} RPM` : "–"), el("span", {}, el("b", {}, "Idle latency"), r.latency_ms ? `${Math.round(r.latency_ms)} ms` : "–"));
+  } else out.append(el("span", {}, `Speed test failed: ${j.error || "no connection?"}`));
+  b.disabled = false; b.textContent = "Run speed test";
+});
 
 /* ---------- uninstaller ---------- */
 async function loadApps(force) {

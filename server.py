@@ -2,7 +2,8 @@
 """Mac Clean Local: a small Mac cleaner with a web UI that runs only on this Mac.
 
 Privacy and safety:
-  * The server listens on 127.0.0.1 only and makes no internet requests.
+  * The server listens on 127.0.0.1 only and makes no internet requests on its own
+    (only the speed test, when you click it, runs Apple's networkQuality tool).
   * Every API call needs a per-run token and a localhost Host header, so other
     websites open in your browser cannot drive it.
   * "Clean" never deletes. It moves items to the macOS Trash with /usr/bin/trash.
@@ -387,10 +388,11 @@ def top_processes(n=6):
 def all_stats():
     with _stats_lock:
         cpu = CPU.percent()
+    mem, up = memory_stats(), uptime_seconds()
     return {
-        "cpu": cpu, "cores": os.cpu_count(), "memory": memory_stats(), "disk": disk_stats(),
-        "battery": battery_stats(), "network": network_stats(), "uptime": uptime_seconds(),
-        "processes": top_processes(), "time": time.time(),
+        "cpu": cpu, "cores": os.cpu_count(), "memory": mem, "disk": disk_stats(),
+        "battery": battery_stats(), "network": network_stats(), "uptime": up,
+        "processes": top_processes(), "time": time.time(), "restart": restart_advice(mem, up),
     }
 
 
@@ -1618,9 +1620,10 @@ def check_alerts():
         for name in list(_cpu_hot):
             if name not in hot:
                 _cpu_hot.pop(name)
-    if s["alert_restart"] and uptime_seconds() > 7 * 86400 and mem["swap_total"] and mem["swap_used"] / mem["swap_total"] > 0.7:
-        _alert_once("restart", 24, "Mac Clean: time to restart",
-                    f"Your Mac has been on for {int(uptime_seconds() // 86400)} days and swap is {mem['swap_used'] / 2**30:.0f} GB. A restart clears it.")
+    ra = restart_advice(mem)
+    if s["alert_restart"] and ra["advise"]:
+        _alert_once("restart", 24, "Mac Clean: restart to speed up",
+                    f"Your Mac is {ra['reason']}. A restart clears memory and swap and makes it fast again.")
     if s["alert_weekly"]:
         now = time.time()
         if not s["last_weekly"]:
@@ -1634,6 +1637,290 @@ def check_alerts():
             msg += f" ({'+' if change >= 0 else '-'}{abs(change) / 1e9:.1f} GB this week)." if dh else "."
             notify("Mac Clean weekly summary", msg)
             update_settings(last_weekly=now)
+
+
+# ------------------------------------------------------- speed & network ---
+
+def restart_advice(mem=None, up=None):
+    """Should the person restart? Long uptime or a nearly full swap both slow a Mac down; a restart clears both."""
+    mem = mem or memory_stats()
+    up = uptime_seconds() if up is None else up
+    days = (up or 0) / 86400
+    swap = mem["swap_used"] / mem["swap_total"] if mem.get("swap_total") else 0
+    reasons = []
+    if days >= 7:
+        reasons.append(f"on for {int(days)} days")
+    if swap >= 0.8 and days >= 2:
+        reasons.append(f"swap {mem['swap_used'] / 2**30:.0f} GB of {mem['swap_total'] / 2**30:.0f} GB")
+    return {"advise": bool(reasons), "days": round(days, 1), "swap_pct": round(swap * 100),
+            "reason": " and ".join(reasons)}
+
+
+def restart_mac():
+    # The normal macOS restart: every app is asked to quit, and one with unsaved work can cancel it.
+    r = subprocess.run(["osascript", "-e", 'tell application "System Events" to restart'],
+                       capture_output=True, text=True, timeout=60)
+    return {"ok": r.returncode == 0, "error": r.stderr.strip()[:200]}
+
+
+def _dbm(text, which):
+    m = re.findall(r"(-?\d+)\s*dBm", text or "")
+    return int(m[which]) if len(m) > which else None
+
+
+def wifi_info():
+    """Wi-Fi link from macOS's own report. Network names are hidden by macOS without Location access; not needed."""
+    out = {"connected": False}
+    try:
+        d = json.loads(_run(["system_profiler", "SPAirPortDataType", "-json"], timeout=30) or "{}")
+        ifaces = d["SPAirPortDataType"][0]["spairport_airport_interfaces"]
+    except (ValueError, KeyError, IndexError):
+        return out
+    for i in ifaces:
+        if i.get("spairport_supported_phymodes"):
+            out["supports"] = i["spairport_supported_phymodes"]
+        cur = i.get("spairport_current_network_information")
+        if not cur or "spairport_network_channel" not in cur:
+            continue
+        ch = str(cur.get("spairport_network_channel", ""))
+        band = "6 GHz" if "6GHz" in ch else "5 GHz" if "5GHz" in ch else "2.4 GHz" if "2GHz" in ch else "?"
+        width = re.search(r"(\d+)MHz", ch)
+        out.update(connected=True, band=band, channel=ch.split(" ")[0], width=int(width.group(1)) if width else None,
+                   standard=cur.get("spairport_network_phymode"), rate=cur.get("spairport_network_rate"),
+                   signal=_dbm(cur.get("spairport_signal_noise"), 0), noise=_dbm(cur.get("spairport_signal_noise"), 1),
+                   security=str(cur.get("spairport_security_mode", "")).replace("spairport_security_mode_", "").replace("_", " "))
+        bands = []
+        for n in i.get("spairport_airport_other_local_wireless_networks", []):
+            c = str(n.get("spairport_network_channel", ""))
+            bands.append("6 GHz" if "6GHz" in c else "5 GHz" if "5GHz" in c else "2.4 GHz")
+        out["nearby_bands"] = sorted(set(bands))
+    return out
+
+
+def _default_interface():
+    m = re.search(r"interface:\s*(\S+)", _run(["route", "-n", "get", "default"]))
+    return m.group(1) if m else None
+
+
+def network_info():
+    wifi = wifi_info()
+    dev = _default_interface()
+    services, active = [], None
+    for name, port_dev in re.findall(r"\(\d+\)\s*(.+)\n\(Hardware Port: [^,]+, Device: ([^)]*)\)",
+                                     _run(["networksetup", "-listnetworkserviceorder"])):
+        services.append({"name": name.strip(), "device": port_dev})
+        if port_dev == dev:
+            active = name.strip()
+    advice = []
+    if wifi.get("connected") and dev == "en0":
+        sup = wifi.get("supports", "")
+        if wifi["band"] == "2.4 GHz":
+            if "5 GHz" in wifi.get("nearby_bands", []) or "6 GHz" in wifi.get("nearby_bands", []):
+                advice.append({"lvl": "warn", "t": f"You are on slow 2.4 GHz Wi-Fi ({wifi.get('rate')} Mbps link)",
+                               "b": "A 5 GHz network is in range. If it is your router's (often named …_5G), join it: "
+                                    "usually 3 to 8 times faster up close. "
+                                    "Then turn off Auto-Join for the 2.4 GHz one: System Settings → Wi-Fi → Details."})
+            else:
+                advice.append({"lvl": "warn", "t": "Your router only offers slow 2.4 GHz Wi-Fi",
+                               "b": f"Link speed is {wifi.get('rate')} Mbps. This Mac supports {'Wi-Fi 6 (ax)' if 'ax' in sup else 'faster Wi-Fi'}; "
+                                    "a dual-band or Wi-Fi 6 router (or turning on 5 GHz in the router settings) would be several times faster."})
+        if wifi.get("width") == 20 and wifi["band"] != "2.4 GHz":
+            advice.append({"lvl": "warn", "t": "Narrow 20 MHz channel",
+                           "b": "In the router settings, set 5 GHz channel width to 80 MHz for more speed."})
+        sig = wifi.get("signal")
+        if sig is not None and sig < -70:
+            advice.append({"lvl": "bad", "t": f"Weak signal ({sig} dBm)",
+                           "b": "Move closer to the router, or use a cable or iPhone USB tethering for steady speed."})
+        elif sig is not None and sig >= -60 and wifi["band"] != "2.4 GHz":
+            advice.append({"lvl": "good", "t": "Wi-Fi looks good", "b": f"Strong signal ({sig} dBm) on {wifi['band']}."})
+    if not advice and dev and dev != "en0":
+        advice.append({"lvl": "good", "t": f"Using {active or dev}", "b": "Wired / USB connections are the steadiest."})
+    return {"wifi": wifi, "interface": dev, "active": active, "services": services, "advice": advice,
+            "note": "macOS uses one connection at a time (the first one in the list that works). The others are backups."}
+
+
+def network_usage():
+    """Bytes per second per process over the last second (macOS's nettop), biggest first."""
+    out = _run(["nettop", "-P", "-d", "-L", "2", "-s", "1", "-x", "-J", "bytes_in,bytes_out"], timeout=15)
+    names = {}  # nettop cuts names to 15 characters: use the app / program name from ps instead
+    for line in _run(["ps", "-axo", "pid=,comm="]).splitlines():
+        pid, _, comm = line.strip().partition(" ")
+        comm = comm.strip()
+        i = comm.find(".app/")
+        names[pid] = Path(comm[:i + 4]).stem if i >= 0 else os.path.basename(comm)
+    blocks = out.split(",bytes_in,bytes_out,")
+    rows = {}
+    for line in (blocks[-1] if len(blocks) > 1 else "").splitlines():
+        parts = line.strip().rstrip(",").rsplit(",", 2)
+        if len(parts) != 3 or "." not in parts[0]:
+            continue
+        short, _, pid = parts[0].rpartition(".")
+        name = names.get(pid) or short
+        try:
+            din, dout = int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        r = rows.setdefault(name, {"name": name, "down": 0, "up": 0})
+        r["down"] += din
+        r["up"] += dout
+    top = sorted(rows.values(), key=lambda r: r["down"] + r["up"], reverse=True)
+    return [r for r in top if r["down"] + r["up"] > 0][:15]
+
+
+def speed_test():
+    """Apple's built-in network test (networkQuality). Only runs when you click: it uses the internet."""
+    r = subprocess.run(["networkQuality", "-c"], capture_output=True, text=True, timeout=120)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError((r.stderr or "Speed test failed").strip()[:200])
+    return {"down_mbps": round(d.get("dl_throughput", 0) / 1e6, 1), "up_mbps": round(d.get("ul_throughput", 0) / 1e6, 1),
+            "rpm": round(d.get("responsiveness") or d.get("dl_responsiveness") or 0) or None, "latency_ms": d.get("base_rtt"),
+            "interface": d.get("interface_name"), "time": time.time()}
+
+
+# ------------------------------------------------------------ hogs -------
+
+def _frontmost_bundle():
+    asn = _run(["lsappinfo", "front"]).strip()
+    m = re.search(r'"LSBundlePath"\s*=\s*"([^"]+)"', _run(["lsappinfo", "info", "-only", "bundlepath", asn])) if asn else None
+    return m.group(1) if m else None
+
+
+def hogs():
+    """CPU and memory per app family (all of an app's helper processes added up) and per command-line tool,
+    which apps are busy in the background, and how many browser tabs are open."""
+    front = _frontmost_bundle()
+    apps, tools, tabs = {}, {}, {}
+    me = os.getpid()
+    for line in _run(["ps", "-axo", "pid=,pcpu=,rss=,comm="]).splitlines():
+        parts = line.strip().split(None, 3)
+        if len(parts) < 4 or int(parts[0]) == me:
+            continue
+        cpu, rss, comm = float(parts[1]), int(parts[2]) * 1024, parts[3]
+        base = os.path.basename(comm)
+        i = comm.find(".app/")
+        if i >= 0 and "Helper" in base and "Renderer" in base:   # one per tab / extension in Chromium browsers
+            browser = Path(comm[:i + 4]).stem
+            tabs[browser] = tabs.get(browser, 0) + 1
+        if i >= 0:
+            bundle = comm[:i + 4]
+            if bundle.startswith(("/System/", "/Library/Apple/")):
+                continue
+            g = apps.setdefault(bundle, {"name": Path(bundle).stem, "bundle": bundle, "cpu": 0.0, "mem": 0, "procs": 0})
+        elif comm.startswith(("/usr/", "/System/", "/sbin/", "/bin/")) or base in ("kernel_task", "launchd"):
+            continue
+        else:
+            g = tools.setdefault(base, {"name": base, "cpu": 0.0, "mem": 0, "procs": 0})
+        g["cpu"] += cpu
+        g["mem"] += rss
+        g["procs"] += 1
+    fam = []
+    for g in apps.values():
+        g["front"] = g["bundle"] == front
+        g["security"] = is_security(g["name"] + " " + g["bundle"])
+        g["background_busy"] = not g["front"] and g["cpu"] >= 10
+        fam.append(g)
+    fam.sort(key=lambda g: (g["cpu"], g["mem"]), reverse=True)
+    tl = sorted(tools.values(), key=lambda g: (g["cpu"], g["mem"]), reverse=True)
+    browsers = ("chrome", "edge", "brave", "arc", "chromium", "opera", "vivaldi", "comet", "dia", "browser")
+    tabs = {b: n for b, n in tabs.items() if any(w in b.lower() for w in browsers)}
+    return {"apps": fam[:15], "tools": [t for t in tl if t["mem"] > 50 * 2**20 or t["cpu"] >= 5][:12],
+            "tabs": [{"browser": b, "count": n} for b, n in sorted(tabs.items(), key=lambda x: -x[1])],
+            "front": Path(front).stem if front else None}
+
+
+# -------------------------------------------------------- spotlight -------
+
+_SPOTLIGHT_HEAVY = {"node_modules", ".venv", "venv", ".tox", "build", "dist", ".gradle", "Pods", "DerivedData", "target"}
+SPOT_INDEX = {}
+
+
+def _count_files(root, cap=50000):
+    n = 0
+    for _d, dirs, files in os.walk(root, followlinks=False):
+        n += len(files)
+        if n >= cap:
+            return cap
+    return n
+
+
+def spotlight_info():
+    """Folders full of generated files that Spotlight keeps re-indexing while you code, and how busy Spotlight is."""
+    status = _run(["mdutil", "-s", "/"]).strip().splitlines()
+    busy = 0.0
+    for line in _run(["ps", "-Aceo", "pcpu=,comm="]).splitlines():
+        p = line.split(None, 1)
+        if len(p) == 2 and p[1].strip().startswith(("mds", "mdworker", "mds_stores")):
+            busy += float(p[0])
+    found = []
+    roots = [HOME / "Desktop", HOME / "Documents", HOME / "Projects", HOME / "Developer", HOME / "code", HOME / "src"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for d, dirs, _files in os.walk(root, followlinks=False):
+            depth = Path(d).relative_to(root).parts
+            hit = [x for x in dirs if x in _SPOTLIGHT_HEAVY]
+            for x in hit:
+                p = os.path.join(d, x)
+                found.append({"path": p, "files": _count_files(p)})
+            dirs[:] = [x for x in dirs if x not in _SPOTLIGHT_HEAVY and not x.startswith(".") and len(depth) < 6]
+            if len(found) >= 200:
+                break
+    found.sort(key=lambda f: f["files"], reverse=True)
+    SPOT_INDEX.clear()
+    for f in found:
+        f["id"] = uuid.uuid4().hex[:12]
+        SPOT_INDEX[f["id"]] = f["path"]
+    return {"status": status[-1].strip() if status else "", "cpu": round(busy, 1),
+            "folders": found[:60], "total_files": sum(f["files"] for f in found)}
+
+
+def spotlight_open(folder_id=None):
+    """Open Spotlight's privacy list and show the folder in Finder, so it can be dragged in (macOS allows no other way)."""
+    subprocess.run(["open", "x-apple.systempreferences:com.apple.Spotlight-Settings.extension"])
+    p = SPOT_INDEX.get(folder_id or "")
+    if p and os.path.isdir(p):
+        subprocess.run(["open", "-R", p])
+    return {"ok": True}
+
+
+# ------------------------------------------------------ startup impact ----
+
+def startup_impact(items):
+    """Add how much CPU / memory each login item or background agent uses right now."""
+    procs = []
+    for line in _run(["ps", "-axo", "pcpu=,rss=,comm="]).splitlines():
+        p = line.strip().split(None, 2)
+        if len(p) == 3:
+            procs.append((float(p[0]), int(p[1]) * 1024, p[2]))
+
+    def usage(match):
+        cpu = mem = n = 0
+        for c, r, comm in procs:
+            if match(comm):
+                cpu += c
+                mem += r
+                n += 1
+        return {"cpu": round(cpu, 1), "mem": mem, "running": n > 0}
+
+    for li in items.get("login") or []:
+        path = li.get("path") or ""
+        li.update(usage(lambda comm, p=path: bool(p) and comm.startswith(p.rstrip("/") + "/")))
+    for scope in ("user", "system"):
+        for a in items.get(scope, []):
+            prog = a.get("program") or ""
+            if ".app/" in prog:
+                bundle = prog[:prog.find(".app/") + 4]
+                a.update(usage(lambda comm, b=bundle: comm.startswith(b + "/")))
+            elif prog:
+                a.update(usage(lambda comm, p=prog: comm == p))
+            else:
+                a.update({"cpu": 0, "mem": 0, "running": False})
+    for group in [items.get("login") or [], items.get("user", []), items.get("system", [])]:
+        for a in group:
+            a["heavy"] = a.get("mem", 0) > 300 * 2**20 or a.get("cpu", 0) >= 5
+    return items
 
 
 # ------------------------------------------------------------------- http ---
@@ -1708,7 +1995,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/apps/leftovers":
             return self._send(200, leftovers(arg("id")))
         if path == "/api/startup":
-            return self._send(200, startup_items())
+            return self._send(200, startup_impact(startup_items()))
+        if path == "/api/network":
+            return self._send(200, network_info())
+        if path == "/api/network/usage":
+            return self._send(200, network_usage())
+        if path == "/api/speedtest":
+            return self._send(200, job_state("speedtest"))
+        if path == "/api/hogs":
+            return self._send(200, hogs())
+        if path == "/api/spotlight":
+            start_job("spotlight", spotlight_info, force=arg("start") == "1", max_age=300)
+            return self._send(200, job_state("spotlight"))
         if path == "/api/lens":
             p = lens_path(arg("path"))
             start_job("lens:" + str(p), lambda: lens_scan(p), force=arg("start") == "1", max_age=900)
@@ -1741,6 +2039,15 @@ class Handler(BaseHTTPRequestHandler):
             if p and os.path.lexists(p):
                 subprocess.run(["open", "-R", p])
             return self._send(200, {"ok": bool(p)})
+        if path == "/api/speedtest":
+            start_job("speedtest", speed_test, force=True)   # only on click: this one uses the internet
+            return self._send(200, job_state("speedtest"))
+        if path == "/api/spotlight/open":
+            return self._send(200, spotlight_open(str(body.get("id", ""))))
+        if path == "/api/restart":
+            if body.get("confirm") is not True:
+                return self._send(400, {"error": "confirm required"})
+            return self._send(200, restart_mac())
         if path == "/api/trash/open":
             _run(["osascript", "-e", 'tell application "Finder"\nopen trash\nactivate\nend tell'], timeout=15)
             return self._send(200, {"ok": True})

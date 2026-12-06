@@ -1,7 +1,7 @@
 # Mac Clean Local
 
-A free Mac cleaner with a web dashboard and a menu-bar widget. It runs only on your Mac, makes no internet
-requests, collects no data, and never deletes anything: cleaned files go to the Trash so you can put them back.
+A free Mac cleaner with a web dashboard and a menu-bar widget. It runs only on your Mac, collects no data,
+makes no internet requests on its own (only the optional speed test, when you click it), and never deletes anything: cleaned files go to the Trash so you can put them back.
 
 Needs macOS 15 (Sequoia) or newer.
 
@@ -92,10 +92,15 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - **Trash:** item count, **Delete Mac Clean's items** (only what it moved) or **Empty entire Trash** (everything, asks first).
 - **Hidden Space:** big things most cleaners miss: iPhone/iPad backups, Xcode device files and simulators,
   Android emulators, the Docker disk image. Nothing pre-selected; each shows what it is and how old it is.
+- **Speed Up:** restart advice (with a Restart button), apps busy in the background, browser tab count,
+  command-line tools (claude, node, python… added up), and Spotlight: project folders full of generated files
+  (node_modules, .venv) to exclude from indexing.
+- **Network:** Wi-Fi band, channel, link speed and signal with advice (for example "you're on slow 2.4 GHz"),
+  data use per app right now, your connections in order, and an optional speed test.
 - **Free Memory:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
 - **Battery & Health:** battery capacity vs new, cycle count, condition, temperature; disk health (SMART);
   Time Machine snapshots on this Mac; apps using the most energy right now.
-- **Startup Items:** login items and launch agents (turn off or remove).
+- **Startup Items:** login items and launch agents with the memory and CPU each uses now, heaviest first (turn off or remove).
 - **Uninstaller:** removes an app plus its leftovers. Sort by **Least used first**; apps not opened for
   6+ months are tagged.
 - **Disk Map:** treemap of what uses your disk.
@@ -124,7 +129,8 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 
 ## Privacy
 - Listens on `127.0.0.1:8765` only, with a per-run token and Host-header check. Other devices cannot reach it.
-- Makes no internet requests. No analytics, no crash reporting, no accounts.
+- Makes no internet requests on its own. The only exception is **Run speed test** on the Network page: when you click it,
+  Apple's built-in `networkQuality` test talks to Apple's servers. No analytics, no crash reporting, no accounts.
 - All data stays in `~/.mac_clean_local/` (history, settings, disk history, quit log).
 
 ## Troubleshooting
@@ -146,8 +152,9 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 - **Does it cost anything or need an account?** No. No sign-up, no Apple Developer account, no subscription.
 - **Why does macOS warn "Apple could not verify"?** The app is built on your own Mac and not sold through Apple.
   Removing the warning would need a paid ($99/year) Apple Developer account. It is safe to click **Open Anyway**.
-- **Does it send my data anywhere?** No. It never connects to the internet. Read `server.py` to check: it has no
-  network code except the local server on `127.0.0.1`.
+- **Does it send my data anywhere?** No. It never sends your data anywhere. Read `server.py` to check: it has no
+  network code except the local server on `127.0.0.1`. The optional speed test (only when you click it) uses Apple's
+  own `networkQuality` tool, which measures speed against Apple's servers.
 - **Can it delete my files?** No. It only moves items you tick to the Trash. You decide when to empty the Trash.
 - **Does it run all the time?** Only the small menu-bar app and local server (about 50–100 MB of memory together).
   Quit any time with ⏻ in the widget.

@@ -24,6 +24,8 @@
       <button data-view="hidden"><span class="ico">◌</span>Hidden Space<span class="pill" data-pill="hidden"></span></button>
       <button data-view="trash"><span class="ico">🗑</span>Trash<span class="pill" id="pill-trash"></span></button>
       <div class="nav-group">Performance</div>
+      <button data-view="speed"><span class="ico">⚡</span>Speed Up<span class="pill" id="pill-speed"></span></button>
+      <button data-view="network"><span class="ico">⌁</span>Network</button>
       <button data-view="memory"><span class="ico">▦</span>Free Memory</button>
       <button data-view="startup"><span class="ico">⏻</span>Startup Items</button>
       <button data-view="health"><span class="ico">♥</span>Battery &amp; Health</button>
@@ -124,10 +126,52 @@
       <div id="mem-list" class="list"></div>
     </section>
 
+    <!-- Speed Up -->
+    <section id="view-speed" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Speed Up</h1><p class="muted">What is slowing this Mac down right now, and what to do about it. Nothing here changes anything until you click.</p></div>
+        <button class="btn" id="speed-refresh">Refresh</button>
+      </header>
+      <div id="speed-restart" class="recs"></div>
+      <h3>Busy in the background</h3>
+      <p class="muted small">Apps using CPU while you are not using them, with all their helper processes added up. The app in front is not counted as background.</p>
+      <div id="speed-bg" class="list"></div>
+      <h3 class="mt">Browser tabs</h3>
+      <p class="muted small">Each open tab or extension runs its own process. Hundreds of them use a lot of memory: close tabs you don't need.</p>
+      <div id="speed-tabs" class="card strip"></div>
+      <h3 class="mt">Command-line tools</h3>
+      <p class="muted small">Programs outside apps (for example claude, node, python), all copies added up. Close the terminal tabs you no longer use to stop them.</p>
+      <div id="speed-tools" class="list"></div>
+      <h3 class="mt">Spotlight indexing</h3>
+      <p class="muted small" id="spot-sub">Folders full of generated files (node_modules, .venv, build…) that Spotlight re-indexes every time they change. Adding them to Spotlight's privacy list saves CPU and battery while you code. macOS only allows this by dragging the folder into System Settings: click <b>Exclude…</b> and drag the folder Finder shows into the list.</p>
+      <div id="spot-list" class="list"></div>
+    </section>
+
+    <!-- Network -->
+    <section id="view-network" class="view" hidden>
+      <header class="view-head row">
+        <div><h1>Network</h1><p class="muted">Your connection and what uses it. Reading this needs no internet; only the speed test does.</p></div>
+        <button class="btn" id="net-refresh">Refresh</button>
+      </header>
+      <div class="gauges" id="net-cards"></div>
+      <div id="net-advice" class="recs"></div>
+      <div class="card notice">
+        <div class="row"><div><b>Speed test</b><div class="muted small">Apple's built-in test (networkQuality). Takes about 20 seconds and uses the internet (Apple's servers); runs only when you click.</div></div>
+        <button class="btn primary" id="net-speed">Run speed test</button></div>
+        <div id="net-speed-out" class="strip mt"></div>
+      </div>
+      <h3 class="mt">Using the network right now</h3>
+      <p class="muted small">Data per app in the last second. Updates every few seconds while this page is open.</p>
+      <div id="net-usage" class="list"></div>
+      <h3 class="mt">Connections</h3>
+      <p class="muted small" id="net-note"></p>
+      <div id="net-services" class="list"></div>
+    </section>
+
     <!-- Startup -->
     <section id="view-startup" class="view" hidden>
       <header class="view-head row">
-        <div><h1>Startup Items</h1><p class="muted">What starts when you log in or runs in the background. Company security and IT tools are shown but locked.</p></div>
+        <div><h1>Startup Items</h1><p class="muted">What starts when you log in or runs in the background, with the memory and CPU each one uses right now (heaviest first). Fewer items = faster startup. Company security and IT tools are shown but locked.</p></div>
         <button class="btn" id="startup-refresh">Refresh</button>
       </header>
       <h3>Login items</h3><div id="st-login" class="list"></div>

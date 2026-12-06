@@ -45,6 +45,7 @@ async function refreshTrash() {
 function recommendation(s) {
   const d = s.disk, m = s.memory;
   if (trash && trash.moved_by_us > 1024 ** 3) return { t: `${fmtBytes(trash.moved_by_us)} waiting in the Trash`, b: "Cleaned items free space only after the Trash is emptied.", action: "trash" };
+  if (s.restart?.advise) return { t: "Restart to speed up", b: `Your Mac is ${s.restart.reason}. A restart clears memory and swap.`, action: "speed" };
   if (d.percent >= 85) return { t: `Disk is ${Math.round(d.percent)}% full`, b: `Only ${fmtBytes(d.free)} free. Run Quick Scan to clear caches and old files.` };
   if (m.swap_total && m.swap_used / m.swap_total > 0.7) return { t: `Swap is ${fmtBytes(m.swap_used)}`, b: "Memory pressure is high. Quit heavy apps or restart." };
   if (s.uptime > 7 * 86400) return { t: `Up for ${fmtUptime(s.uptime)}`, b: "A restart clears swap and stuck processes." };
@@ -79,7 +80,7 @@ async function drawStats() {
   const bd = document.createElement("div"); bd.className = "rec-body"; bd.textContent = rec.b;
   box.append(t, bd);
   const free = $("#free");
-  if (!free.dataset.armed) free.textContent = rec.action === "trash" ? "Delete cleaned items" : "Free Up Space";
+  if (!free.dataset.armed) free.textContent = rec.action === "trash" ? "Delete cleaned items" : rec.action === "speed" ? "Speed Up" : "Free Up Space";
   free.dataset.action = rec.action || "scan";
   const h = Math.ceil(document.querySelector(".w").getBoundingClientRect().height);
   if (h !== drawStats.lastH) { drawStats.lastH = h; native({ type: "size", h }); }
@@ -87,6 +88,7 @@ async function drawStats() {
 
 $("#free").addEventListener("click", async () => {
   const b = $("#free");
+  if (b.dataset.action === "speed") { native({ type: "open", hash: "speed" }); return; }
   if (b.dataset.action !== "trash") { native({ type: "open", hash: "scan" }); return; }
   if (!b.dataset.armed) {  // two clicks: emptying the Trash is permanent
     b.dataset.armed = "1";
