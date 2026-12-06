@@ -191,10 +191,11 @@ table.procs { width: 100%; border-collapse: collapse; font-variant-numeric: tabu
 .switch-row input { width: 18px; height: 18px; accent-color: var(--accent); }
 select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 .crumbs { margin-bottom: 10px; font-size: 13px; }
-.treemap { position: relative; width: 100%; aspect-ratio: 1000 / 520; border-radius: 12px; overflow: hidden; background: var(--panel); }
+.treemap { position: relative; width: 100%; aspect-ratio: 1000 / 440; max-height: 62vh; border-radius: 12px; overflow: hidden; background: var(--panel); }
 .tm { position: absolute; box-sizing: border-box; border: 1px solid rgba(23, 18, 43, 0.9); padding: 6px 8px; overflow: hidden; color: #fff; }
 .tm.dir { cursor: pointer; }
-.tm.dir:hover { filter: brightness(1.15); }
+.tm.dir:hover, .tm.other:hover { filter: brightness(1.15); }
+.tm.other { cursor: pointer; }
 .tm-name { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tm-size { font-size: 11px; opacity: 0.85; }
 .chart { overflow-x: auto; }

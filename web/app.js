@@ -773,24 +773,40 @@ async function loadLens(path, force) {
   // treemap
   map.innerHTML = "";
   const items = d.items.filter((i) => i.size > 0);
-  const shown = items.slice(0, 40);
-  const rest = items.slice(40).reduce((a, i) => a + i.size, 0);
+  const realTotal = items.reduce((a, i) => a + i.size, 0) || 1;
+  // Show the biggest items; group the long tail into one box (all of them are in the list below).
+  const MAX = 10;
+  const shown = items.slice(0, MAX);
+  const restItems = items.slice(shown.length);
+  const rest = restItems.reduce((a, i) => a + i.size, 0);
   const nodes = shown.map((i, n) => ({ i, n, size: i.size }));
-  if (rest > 0) nodes.push({ i: { name: `${items.length - 40} smaller items`, size: rest, other: true }, n: 99, size: rest });
-  const total = nodes.reduce((a, n) => a + n.size, 0) || 1;
-  const W = 1000, H = 520;
-  nodes.forEach((n) => (n.area = (n.size / total) * W * H));
+  if (rest > 0) nodes.push({ i: { name: `${restItems.length} smaller item${restItems.length === 1 ? "" : "s"}`, size: rest, other: true }, n: 99, size: rest });
+  // One huge folder would squash the rest into slivers: give every box at least a readable minimum area.
+  // Labels always show the real size and share.
+  const FLOOR = Math.min(0.04, 0.4 / Math.max(1, nodes.length - 1));  // small boxes take at most ~40% together
+  const share = nodes.map((n) => n.size / realTotal);
+  const raised = share.map((x) => Math.max(x, FLOOR));
+  const norm = raised.reduce((a, x) => a + x, 0);
+  const enlarged = raised.some((x, k) => x > share[k] * 1.5);
+  const W = 1000, H = 440;
+  nodes.forEach((n, k) => { n.area = (raised[k] / norm) * W * H; n.pct = share[k] * 100; });
+  nodes.sort((x, y) => y.area - x.area);
   for (const b of squarify(nodes, { x: 0, y: 0, w: W, h: H })) {
     const it = b.i;
+    const pct = b.pct >= 1 ? `${b.pct.toFixed(0)}%` : "<1%";
     const box = el("div", {
       class: "tm" + (it.dir ? " dir" : "") + (it.other ? " other" : ""),
       style: `left:${(b.x / W) * 100}%;top:${(b.y / H) * 100}%;width:${(b.w / W) * 100}%;height:${(b.h / H) * 100}%;background:${it.other ? "rgba(255,255,255,.08)" : LENS_COLORS[b.n % LENS_COLORS.length]}`,
-      title: `${it.name} · ${fmtBytes(it.size)}${it.dir ? " · click to open" : ""}`,
+      title: `${it.name} · ${fmtBytes(it.size)} · ${pct}${it.dir ? " · click to open" : it.other ? " · see the list below" : ""}`,
     });
-    if (b.w > 70 && b.h > 34) box.append(el("div", { class: "tm-name" }, it.name), el("div", { class: "tm-size" }, fmtBytes(it.size)));
+    if (b.w > 60 && b.h > 30) box.append(el("div", { class: "tm-name" }, it.name), el("div", { class: "tm-size" }, `${fmtBytes(it.size)} · ${pct}`));
+    else if (b.w > 34 && b.h > 16) box.append(el("div", { class: "tm-size" }, fmtBytes(it.size)));
     if (it.dir) box.addEventListener("click", () => loadLens(it.path));
+    if (it.other) box.addEventListener("click", () => $("#lens-list").scrollIntoView({ behavior: "smooth" }));
     map.append(box);
   }
+  $("#lens-note").textContent = (enlarged ? "Small items are drawn bigger so you can read them; sizes and % are real. " : "")
+    + `All ${items.length} item${items.length === 1 ? "" : "s"} are listed below.`;
   // list with actions
   for (const it of items.slice(0, 60)) {
     const open = it.dir ? el("button", { class: "btn small", onclick: () => loadLens(it.path) }, "Open") : el("span");
@@ -798,7 +814,8 @@ async function loadLens(path, force) {
       : el("button", { class: "btn small", onclick: () => cleanItems([it], () => loadLens(d.path, true)) }, "Trash…");
     list.append(el("div", { class: "row-item lens-row" },
       el("div", { class: "app-ico" }, it.dir ? "▸" : "·"),
-      el("div", {}, el("div", { class: "row-name" }, it.name), el("div", { class: "row-path" }, it.path)),
+      el("div", {}, el("div", { class: "row-name" }, it.name), el("div", { class: "row-path" }, it.path),
+        el("div", { class: "meter" }, el("span", { style: `width:${Math.max(1, (100 * it.size) / realTotal)}%` }))),
       el("div", { class: "row-actions" }, open, it.id ? el("button", { class: "btn small", onclick: () => post("/api/reveal", { id: it.id }) }, "Show") : null, trash),
       el("div", { class: "row-size" }, fmtBytes(it.size))));
   }
