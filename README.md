@@ -1,7 +1,7 @@
 # Mac Clean Local
 
 A free Mac cleaner with a web dashboard and a menu-bar widget. It runs only on your Mac, collects no data,
-makes no internet requests on its own (only the optional speed test, when you click it), and never deletes anything: cleaned files go to the Trash so you can put them back.
+makes no internet requests on its own (only the optional speed test and DNS check, when you click them), and never deletes anything: cleaned files go to the Trash so you can put them back.
 
 Needs macOS 15 (Sequoia) or newer.
 
@@ -88,22 +88,30 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 **Dashboard pages:**
 - **Dashboard:** live gauges, recommendations, top processes, 30-day free-space chart.
 - **Quick Scan:** all safe categories at once.
-- **User Caches, Logs, Developer Caches:** includes Playwright browser versions that no installed Playwright uses.
+- **User Caches, Logs, Developer Caches:** includes Playwright browser versions that no installed Playwright uses,
+  the npx cache, old Gradle downloads and conda package caches (the last three are never pre-selected).
 - **Trash:** item count, **Delete Mac Clean's items** (only what it moved) or **Empty entire Trash** (everything, asks first).
 - **Hidden Space:** big things most cleaners miss: iPhone/iPad backups, Xcode device files and simulators,
   Android emulators, the Docker disk image. Nothing pre-selected; each shows what it is and how old it is.
-- **Speed Up:** restart advice (with a Restart button), apps busy in the background, browser tab count,
-  command-line tools (claude, node, python… added up), and Spotlight: project folders full of generated files
-  (node_modules, .venv) to exclude from indexing.
+- **Speed Up:** restart advice (with a Restart button), apps busy in the background with a **Quit** button
+  ("Quit · frees ~3 GB"), browser tab count, **Quick wins** (is Chrome/Brave Memory Saver or Edge Sleeping tabs on,
+  reduce transparency/motion, heat slow-down, Low Power Mode), **Hidden background helpers** (updaters and helper
+  tools from Google, Microsoft, Adobe, Zoom… with what each uses; turn off your own, system-wide ones via
+  **Allow in the Background**), command-line tools (claude, node, python… added up), and Spotlight: project folders
+  full of generated files (node_modules, .venv) to exclude from indexing.
 - **Network:** Wi-Fi band, channel, link speed and signal with advice (for example "you're on slow 2.4 GHz"),
-  data use per app right now, your connections in order, and an optional speed test.
+  a 7-day Wi-Fi signal chart (finds weak spots), data use per app right now, your connections in order, saved Wi-Fi
+  networks (forget old ones, asks for your admin password), an optional speed test and an optional **DNS check**
+  (your DNS vs Cloudflare 1.1.1.1 and Google 8.8.8.8; on a company network it tells you to keep the company DNS).
 - **Free Memory:** quit heavy apps. Terminals, editors, Claude and security/IT tools are locked.
-- **Battery & Health:** battery capacity vs new, cycle count, condition, temperature; disk health (SMART);
+- **Battery & Health:** battery capacity vs new, cycle count, condition, temperature; heat slow-down and Low Power Mode; disk health (SMART);
   Time Machine snapshots on this Mac; apps using the most energy right now.
 - **Startup Items:** login items and launch agents with the memory and CPU each uses now, heaviest first (turn off or remove).
 - **Uninstaller:** removes an app plus its leftovers. Sort by **Least used first**; apps not opened for
   6+ months are tagged.
-- **Disk Map:** treemap of what uses your disk.
+- **Disk Map:** treemap of what uses your disk, plus **Space Disk Map can't show**: purgeable space, Time Machine
+  local snapshots (remove them, asks first) and Microsoft Office/Outlook data (how to shrink it safely inside Outlook;
+  never trash that folder).
 - **Old Downloads:** files you have not opened for a while (default 60 days), longest unused first, each showing
   "Last opened 8 months ago" or "Never opened", plus when it was downloaded.
 - **Large Files, Duplicates (SHA-256), Old Project Envs.**
@@ -111,13 +119,14 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
   (works until the Trash is emptied).
 - **Auto-clean & Alerts:** scheduled safe cleaning (off by default) and smart alerts (on by default, each can be
   turned off): an app using over 80% CPU for 5+ minutes or over a quarter of your memory, a restart reminder
-  after 7+ days with high swap, and a weekly summary of space freed. Company security tools are never named.
+  after 7+ days with high swap, and a **weekly health check**: a health score out of 100 (also on the Dashboard),
+  GB safe to clean (it scans, never cleans) and space freed. Company security tools are never named.
 
 ## Safety
 - Never deletes: items go to the Trash with `/usr/bin/trash`. Space is freed only when you empty the Trash.
 - Only acts on items its own scan found. The page sends ids, never paths.
 - Refuses anything outside your home folder, and anything in: `~/Desktop/work`, `.ssh`, `.aws`, `.kube`, `.gnupg`,
-  `.config`, `.claude*`, `Library/Keychains`, `Library/Mail`, `Library/Messages`, iCloud Drive, Photos.
+  `.config`, `.claude*`, any file or folder with "claude" or "anthropic" in its path (AI tool data), `Library/Keychains`, `Library/Mail`, `Library/Messages`, iCloud Drive, Photos.
   To protect another folder, add it to the `PROTECTED` list at the top of `server.py`, then run `install.sh` again.
 - "Select all safe" skips items marked risky (e.g. Apple caches, Playwright browsers in use).
 - Never quits, disables or removes security / IT-management software (VPN, endpoint protection, MDM, remote support).
@@ -129,9 +138,10 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
 
 ## Privacy
 - Listens on `127.0.0.1:8765` only, with a per-run token and Host-header check. Other devices cannot reach it.
-- Makes no internet requests on its own. The only exception is **Run speed test** on the Network page: when you click it,
-  Apple's built-in `networkQuality` test talks to Apple's servers. No analytics, no crash reporting, no accounts.
-- All data stays in `~/.mac_clean_local/` (history, settings, disk history, quit log).
+- Makes no internet requests on its own. Two exceptions, both only when you click them on the Network page:
+  **Run speed test** (Apple's built-in `networkQuality` talks to Apple's servers) and **Check DNS** (asks your DNS,
+  1.1.1.1 and 8.8.8.8 for the addresses of 6 common sites such as apple.com). No analytics, no crash reporting, no accounts.
+- All data stays in `~/.mac_clean_local/` (history, settings, disk history, Wi-Fi signal log, quit log).
 
 ## Troubleshooting
 | Problem | Fix |
@@ -154,7 +164,7 @@ Shows ⚠︎ and a Mac notification (at most every 6 hours) when the disk is und
   Removing the warning would need a paid ($99/year) Apple Developer account. It is safe to click **Open Anyway**.
 - **Does it send my data anywhere?** No. It never sends your data anywhere. Read `server.py` to check: it has no
   network code except the local server on `127.0.0.1`. The optional speed test (only when you click it) uses Apple's
-  own `networkQuality` tool, which measures speed against Apple's servers.
+  own `networkQuality` tool, which measures speed against Apple's servers; the optional DNS check uses macOS's `dig`.
 - **Can it delete my files?** No. It only moves items you tick to the Trash. You decide when to empty the Trash.
 - **Does it run all the time?** Only the small menu-bar app and local server (about 50–100 MB of memory together).
   Quit any time with ⏻ in the widget.

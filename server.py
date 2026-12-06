@@ -3,7 +3,7 @@
 
 Privacy and safety:
   * The server listens on 127.0.0.1 only and makes no internet requests on its own
-    (only the speed test, when you click it, runs Apple's networkQuality tool).
+    (only the speed test and the DNS check, when you click them, contact servers on the internet).
   * Every API call needs a per-run token and a localhost Host header, so other
     websites open in your browser cannot drive it.
   * "Clean" never deletes. It moves items to the macOS Trash with /usr/bin/trash.
@@ -24,6 +24,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
@@ -105,6 +106,13 @@ def _bundle_id(app_path):
         return ""
 
 
+def _is_ai_tool_data(p):
+    """Claude / Anthropic files (CLI caches, desktop app data, settings): never offered, never touched."""
+    if HOME not in p.parents:
+        return False
+    return any("claude" in x.lower() or "anthropic" in x.lower() for x in p.relative_to(HOME).parts)
+
+
 def is_protected(path):
     p = _norm(path)
     # Uninstaller: a top-level app bundle in /Applications (not Apple's, not security tools).
@@ -115,6 +123,8 @@ def is_protected(path):
         return True
     if HOME not in p.parents:
         return True  # only ever act inside your home folder
+    if _is_ai_tool_data(p):
+        return True
     for prot in PROTECTED:
         if p == prot or prot in p.parents or p in prot.parents:
             return True
@@ -126,7 +136,7 @@ def is_protected(path):
 def inside_protected(path):
     """True for a protected folder or anything in it (used to prune scans)."""
     p = _norm(path)
-    return any(p == prot or prot in p.parents for prot in PROTECTED)
+    return _is_ai_tool_data(p) or any(p == prot or prot in p.parents for prot in PROTECTED)
 
 
 # ------------------------------------------------------------- utilities ---
@@ -393,6 +403,7 @@ def all_stats():
         "cpu": cpu, "cores": os.cpu_count(), "memory": mem, "disk": disk_stats(),
         "battery": battery_stats(), "network": network_stats(), "uptime": up,
         "processes": top_processes(), "time": time.time(), "restart": restart_advice(mem, up),
+        "score": health_score(mem, up),
     }
 
 
@@ -439,6 +450,12 @@ TERMINAL_APPS = {
 QUIT_LOG = DATA_DIR / "quit_log.json"
 
 
+def _is_terminal(name, bid):
+    t = (name + " " + bid).lower()
+    return bid.lower() in TERMINAL_APPS or any(
+        w in t for w in ("cmux", "claude", "terminal", "iterm", "warp", "ghostty", "kitty", "alacritty"))
+
+
 def app_memory():
     # Hide Mac Clean itself and Python (runs Mac Clean's server and your scripts, not an app to quit).
     apps = [a for a in running_apps() if a["bundle_id"] != "local.macclean.menu"
@@ -448,9 +465,7 @@ def app_memory():
     for a in apps:
         a["id"] = uuid.uuid4().hex[:12]
         a["security"] = is_security(a["name"] + " " + a["bundle_id"])
-        a["terminal"] = (a["bundle_id"].lower() in TERMINAL_APPS or
-                         any(w in (a["name"] + " " + a["bundle_id"]).lower()
-                             for w in ("cmux", "claude", "terminal", "iterm", "warp", "ghostty", "kitty", "alacritty")))
+        a["terminal"] = _is_terminal(a["name"], a["bundle_id"])
         QUIT_INDEX[a["id"]] = a
     return apps
 
@@ -569,6 +584,8 @@ def scan_dev(_params):
     known = [
         (HOME / ".npm" / "_cacache", "npm download cache", True, False),
         (HOME / ".npm" / "_logs", "npm logs", True, False),
+        (HOME / ".npm" / "_npx", "npx tool cache (tools re-download on next run, including npx-based MCP servers)", False, True),
+        (HOME / ".gradle" / "daemon", "Gradle daemon logs", True, False),
         (HOME / "Library" / "Caches" / "pip", "pip download cache", True, False),
         (HOME / ".cache" / "pip", "pip download cache", True, False),
         (HOME / "Library" / "pnpm" / "store", "pnpm store", True, False),
@@ -590,6 +607,15 @@ def scan_dev(_params):
         if path.exists() and str(path) not in seen:
             seen.add(str(path))
             c.append(_item(path, note, sel, risky=risky))
+    for p in _children(HOME / ".gradle" / "wrapper" / "dists"):
+        if p.is_dir():
+            c.append(_item(p, f"Gradle {p.name.replace('gradle-', '')} download (re-downloads if a project still uses it)",
+                           selected=False, risky=True))
+    for base in (HOME / "anaconda3", HOME / "miniconda3", HOME / "opt" / "anaconda3", HOME / "opt" / "miniconda3",
+                 HOME / "miniforge3", HOME / ".conda"):
+        if (base / "pkgs").is_dir():
+            c.append(_item(base / "pkgs", "conda package cache. Safer: run `conda clean --all` (envs keep working; "
+                           "real space freed can be less, files are shared with envs)", selected=False, risky=True))
     for p in _children(HOME / ".cache"):
         if str(p) not in seen:
             c.append(_item(p, "Tool cache in ~/.cache (re-downloads when needed)", selected=False, risky=True))
@@ -1425,12 +1451,15 @@ def record_disk():
 
 
 def background_loop():
-    last_disk = 0
+    last_disk = last_wifi = 0
     while True:
         try:
             if time.time() - last_disk >= 3600:
                 record_disk()
                 last_disk = time.time()
+            if time.time() - last_wifi >= 300:   # Wi-Fi signal every 5 minutes, kept 7 days, on this Mac only
+                last_wifi = time.time()
+                record_wifi()
             s = load_settings()
             if s["autoclean"] and time.time() - s["last_autoclean"] >= s["autoclean_days"] * 86400:
                 autoclean_run()
@@ -1524,7 +1553,7 @@ def restore(run_time, path=None):
 # ------------------------------------------------------- battery & health ---
 
 def health_info():
-    info = {"battery": None, "disk": [], "snapshots": [], "energy": []}
+    info = {"battery": None, "disk": [], "snapshots": [], "energy": [], "thermal": thermal_power()}
     try:
         regs = plistlib.loads(_run(["ioreg", "-rn", "AppleSmartBattery", "-a"]).encode() or b"<plist/>")
     except Exception:
@@ -1629,14 +1658,18 @@ def check_alerts():
         if not s["last_weekly"]:
             update_settings(last_weekly=now)
         elif now - s["last_weekly"] >= 7 * 86400:
+            update_settings(last_weekly=now)
+            try:
+                check = " " + weekly_check()
+            except Exception:
+                check = ""
             freed = sum(r["freed"] for r in load_history() if r["time"] >= s["last_weekly"])
             dh = [x for x in load_json(DISK_HISTORY_FILE, []) if x["t"] >= s["last_weekly"]]
             change = (dh[-1]["free"] - dh[0]["free"]) if len(dh) >= 2 else 0
             free_now = disk_stats()["free"]
             msg = f"This week Mac Clean moved {freed / 1e9:.1f} GB to the Trash. Free space now {free_now / 1e9:.0f} GB"
             msg += f" ({'+' if change >= 0 else '-'}{abs(change) / 1e9:.1f} GB this week)." if dh else "."
-            notify("Mac Clean weekly summary", msg)
-            update_settings(last_weekly=now)
+            notify("Mac Clean weekly health check", msg + check)
 
 
 # ------------------------------------------------------- speed & network ---
@@ -1820,6 +1853,11 @@ def hogs():
         g["front"] = g["bundle"] == front
         g["security"] = is_security(g["name"] + " " + g["bundle"])
         g["background_busy"] = not g["front"] and g["cpu"] >= 10
+        g["bundle_id"] = _bundle_id(g["bundle"])
+        g["terminal"] = _is_terminal(g["name"], g["bundle_id"])
+        g["itself"] = g["bundle_id"] == "local.macclean.menu" or g["name"] == "Python"
+        g["id"] = uuid.uuid4().hex[:12]
+        QUIT_INDEX[g["id"]] = g
         fam.append(g)
     fam.sort(key=lambda g: (g["cpu"], g["mem"]), reverse=True)
     tl = sorted(tools.values(), key=lambda g: (g["cpu"], g["mem"]), reverse=True)
@@ -1923,6 +1961,306 @@ def startup_impact(items):
     return items
 
 
+# ------------------------------------------------ background helpers ------
+
+_VENDORS = (("com.google.", "Google"), ("com.adobe.", "Adobe"), ("us.zoom", "Zoom"), ("zoom.us", "Zoom"),
+            ("com.microsoft.", "Microsoft"), ("com.dropbox.", "Dropbox"), ("com.docker.", "Docker"),
+            ("com.oracle.", "Oracle"), ("com.spotify.", "Spotify"), ("com.logi", "Logitech"), ("com.cisco.", "Cisco"),
+            ("com.teamviewer.", "TeamViewer"), ("com.anydesk", "AnyDesk"), ("com.grammarly.", "Grammarly"),
+            ("com.jetbrains.", "JetBrains"), ("homebrew.", "Homebrew"), ("com.github.", "GitHub"), ("com.apple.", "Apple"))
+
+
+def background_helpers():
+    """Launch agents / daemons from other companies (updaters, sync and helper tools) with what they use now."""
+    items = startup_impact(startup_items())
+    out = []
+    for scope in ("user", "system"):
+        for a in items.get(scope, []):
+            t = (a["label"] + " " + (a.get("program") or "")).lower()
+            vendor = next((v for k, v in _VENDORS if a["label"].lower().startswith(k)), None)
+            if not vendor:
+                parts = a["label"].split(".")
+                vendor = parts[1].capitalize() if len(parts) > 2 else a["label"]
+            out.append(dict(a, scope=scope, vendor=vendor, editable=scope == "user",
+                            updater=any(w in t for w in ("update", "keystone", "autoupdate", "upgrader", "softwareupdate"))))
+    out.sort(key=lambda a: (not a.get("running"), -(a.get("mem") or 0), -(a.get("cpu") or 0)))
+    return {"helpers": out, "running": sum(1 for a in out if a.get("running")),
+            "updaters": sum(1 for a in out if a["updater"])}
+
+
+# Settings pages Mac Clean may open (it only opens them; you make the change).
+SETTINGS_PANES = {
+    "login": "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+    "display": "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Display",
+    "wifi": "x-apple.systempreferences:com.apple.wifi-settings-extension",
+    "network": "x-apple.systempreferences:com.apple.Network-Settings.extension",
+    "battery": "x-apple.systempreferences:com.apple.Battery-Settings.extension",
+    "storage": "x-apple.systempreferences:com.apple.settings.Storage",
+}
+
+
+def open_settings(pane):
+    url = SETTINGS_PANES.get(pane)
+    if not url:
+        return {"ok": False, "error": "unknown page"}
+    subprocess.run(["open", url])
+    return {"ok": True}
+
+
+# ----------------------------------------------- browsers & visual tips ---
+
+def _read_json_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def browser_memory_saver():
+    """Is the browser's own tab-sleeping feature on? Read-only from the browser's settings file."""
+    out = []
+    asup = HOME / "Library" / "Application Support"
+    chromes = (("Google Chrome", asup / "Google" / "Chrome", "chrome://settings/performance"),
+               ("Brave", asup / "BraveSoftware" / "Brave-Browser", "brave://settings/system"))
+    for name, root, where in chromes:
+        ls = _read_json_file(root / "Local State")
+        if ls is None:
+            continue
+        st = ((ls.get("performance_tuning") or {}).get("high_efficiency_mode") or {}).get("state")
+        on = None if st is None else st != 0
+        out.append({"browser": name, "feature": "Memory Saver", "on": on, "where": where,
+                    "note": "Not set: Chrome decides" if on is None else ""})
+    edge = asup / "Microsoft Edge"
+    ls = _read_json_file(edge / "Local State")
+    if ls is not None:
+        sleeping = None
+        prefs = _read_json_file(edge / "Default" / "Preferences") or {}
+        for path in (("browser", "sleeping_tabs", "enabled"), ("sleeping_tabs", "enabled"), ("edge", "sleeping_tabs", "enabled")):
+            v = prefs
+            for k in path:
+                v = v.get(k) if isinstance(v, dict) else None
+            if isinstance(v, bool):
+                sleeping = v
+        out.append({"browser": "Microsoft Edge", "feature": "Sleeping tabs", "on": True if sleeping is None else sleeping,
+                    "where": "edge://settings/system", "note": "Edge default: on" if sleeping is None else ""})
+        eff = ((ls.get("edge") or {}).get("perf_center") or {}).get("efficiency_mode_toggle")
+        if eff is not None:
+            out.append({"browser": "Microsoft Edge", "feature": "Efficiency mode", "on": bool(eff),
+                        "where": "edge://settings/system", "note": ""})
+    return out
+
+
+def visual_effects():
+    def flag(key):
+        return _run(["defaults", "read", "com.apple.universalaccess", key]).strip() == "1"
+    return {"reduce_transparency": flag("reduceTransparency"), "reduce_motion": flag("reduceMotion")}
+
+
+_therm_cache = {"t": 0, "v": None}
+
+
+def thermal_power():
+    if _therm_cache["v"] and time.time() - _therm_cache["t"] < 60:
+        return _therm_cache["v"]
+    therm = _run(["pmset", "-g", "therm"])
+    limit = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", therm)
+    warn = re.search(r"(thermal|performance) warning level\s*(?:is|=|:)?\s*(\d+)", therm, re.I)
+    low = re.search(r"lowpowermode\s+(\d)", _run(["pmset", "-g"]))
+    v = {"speed_limit": int(limit.group(1)) if limit else 100,
+         "throttled": bool(limit and int(limit.group(1)) < 100) or bool(warn and int(warn.group(2)) > 0),
+         "low_power": bool(low and low.group(1) == "1")}
+    _therm_cache.update(t=time.time(), v=v)
+    return v
+
+
+# --------------------------------------------------------- hidden space ---
+
+def _important_free():
+    """Free space as Finder counts it (includes purgeable space macOS can clear by itself)."""
+    js = ('ObjC.import("Foundation"); var u=$.NSURL.fileURLWithPath("/");'
+          'var k=$.NSURLVolumeAvailableCapacityForImportantUsageKey;'
+          'var r=u.resourceValuesForKeysError($([k]),null); ObjC.unwrap(r.objectForKey(k))')
+    try:
+        return int(float(_run(["osascript", "-l", "JavaScript", "-e", js], timeout=15).strip()))
+    except ValueError:
+        return None
+
+
+def _snapshots():
+    out = []
+    for line in _run(["tmutil", "listlocalsnapshots", "/"], timeout=20).splitlines():
+        m = re.search(r"(\d{4}-\d{2}-\d{2}-\d{6})", line)
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+OFFICE = HOME / "Library" / "Group Containers" / "UBF8T346G9.Office"
+
+
+def hidden_space():
+    st = os.statvfs("/")
+    free = st.f_bavail * st.f_frsize
+    imp = _important_free()
+    office = None
+    if OFFICE.is_dir():
+        parts = [{"name": p.name, "size": du_bytes(p)} for p in _children(OFFICE)]
+        parts = sorted([x for x in parts if x["size"] > 0], key=lambda x: -x["size"])
+        outlook = next((x["size"] for x in parts if x["name"] == "Outlook"), 0)
+        office = {"total": sum(x["size"] for x in parts), "outlook": outlook, "parts": parts[:6]}
+    return {"free": free, "finder_free": imp, "purgeable": max(0, (imp or free) - free),
+            "snapshots": _snapshots(), "office": office}
+
+
+def thin_snapshots():
+    """Ask Time Machine to remove its local snapshots (backups on the external disk / cloud are not touched)."""
+    before = len(_snapshots())
+    if not before:
+        return {"ok": True, "removed": 0}
+    r = subprocess.run(["tmutil", "thinlocalsnapshots", "/", "999999999999", "4"], capture_output=True, text=True, timeout=300)
+    err = r.stderr.strip()
+    left = len(_snapshots())
+    if left and left == before:
+        err = _admin_run("/usr/bin/tmutil thinlocalsnapshots / 999999999999 4",
+                         "Mac Clean wants to remove Time Machine's local snapshots to free space.")
+        left = len(_snapshots())
+    return {"ok": left < before, "removed": before - left, "left": left,
+            "error": "" if left < before else (err or "macOS kept them").strip()[:200]}
+
+
+# ------------------------------------------------------------ DNS check ---
+
+_DNS_DOMAINS = ("apple.com", "google.com", "wikipedia.org", "github.com", "microsoft.com", "amazon.com")
+
+
+def _private_ip(ip):
+    return ip.startswith(("10.", "192.168.", "127.", "100.")) or bool(re.match(r"172\.(1[6-9]|2\d|3[01])\.", ip))
+
+
+def dns_check():
+    """How fast each DNS server answers (median of a few common sites). Only on click: it uses the internet."""
+    m = re.search(r"nameserver\[0\]\s*:\s*(\S+)", _run(["scutil", "--dns"]))
+    current = m.group(1) if m else None
+    servers = ([("Your current DNS", current)] if current else []) + [("Cloudflare", "1.1.1.1"), ("Google", "8.8.8.8")]
+    res = []
+    for label, ip in servers:
+        times = []
+        for d in _DNS_DOMAINS:
+            out = _run(["dig", f"@{ip}", d, "+tries=1", "+time=2", "+noall", "+stats"], timeout=5)
+            q = re.search(r"Query time:\s*(\d+)", out)
+            if q:
+                times.append(int(q.group(1)))
+        times.sort()
+        res.append({"label": label, "ip": ip, "ms": times[len(times) // 2] if times else None,
+                    "answered": len(times), "asked": len(_DNS_DOMAINS)})
+    cur = res[0] if current else None
+    best = min((r for r in res if r["ms"] is not None), key=lambda r: r["ms"], default=None)
+    company = bool(current and _private_ip(current))
+    advice = ""
+    if company:
+        advice = ("Your DNS is a private address: a company network, VPN or your router. On a work network keep it, "
+                  "company sites only work through it.")
+    elif cur and best and cur["ms"] is not None and best is not cur and cur["ms"] - best["ms"] >= 15:
+        advice = (f"{best['label']} ({best['ip']}) answered {cur['ms'] - best['ms']} ms faster. To switch: System Settings → "
+                  f"Wi-Fi → Details → DNS → + {best['ip']}. Only on your own network.")
+    elif cur and cur["ms"] is None:
+        advice = "Your current DNS did not answer. Try turning Wi-Fi off and on, or restart the router."
+    else:
+        advice = "Your DNS is already fast. Changing it would not help."
+    return {"servers": res, "current": current, "company": company, "advice": advice, "time": time.time()}
+
+
+# --------------------------------------------------------- Wi-Fi log ------
+
+WIFI_LOG = DATA_DIR / "wifi_log.json"
+
+
+def _wifi_device():
+    m = re.search(r"Hardware Port: Wi-Fi\nDevice: (\S+)", _run(["networksetup", "-listallhardwareports"]))
+    return m.group(1) if m else "en0"
+
+
+def record_wifi():
+    if _default_interface() != _wifi_device():
+        return
+    w = wifi_info()
+    if not w.get("connected") or w.get("signal") is None:
+        return
+    log = load_json(WIFI_LOG, [])
+    log.append({"t": int(time.time()), "s": w["signal"], "n": w.get("noise"), "b": w.get("band"), "r": w.get("rate")})
+    cutoff = time.time() - 7 * 86400
+    save_json(WIFI_LOG, [x for x in log if x["t"] >= cutoff])
+
+
+def wifi_log():
+    log = load_json(WIFI_LOG, [])
+    sig = [x["s"] for x in log]
+    weak = [x for x in log if x["s"] < -70]
+    return {"points": log[-2016:], "avg": round(sum(sig) / len(sig)) if sig else None,
+            "min": min(sig) if sig else None, "weak_pct": round(100 * len(weak) / len(log)) if log else 0}
+
+
+def saved_networks():
+    dev = _wifi_device()
+    names = [l.strip() for l in _run(["networksetup", "-listpreferredwirelessnetworks", dev]).splitlines()[1:] if l.strip()]
+    return {"device": dev, "networks": names}
+
+
+def forget_network(name):
+    sv = saved_networks()
+    if name not in sv["networks"]:
+        return {"ok": False, "error": "Not in the saved list, refresh"}
+    err = _admin_run(f"/usr/sbin/networksetup -removepreferredwirelessnetwork {shlex.quote(sv['device'])} {shlex.quote(name)}",
+                     "Mac Clean wants to forget a saved Wi-Fi network.")
+    ok = name not in saved_networks()["networks"]
+    return {"ok": ok, "error": "" if ok else (err or "Cancelled").strip()[:200]}
+
+
+# --------------------------------------------------------- health score ---
+
+def health_score(mem=None, up=None):
+    """0-100. Cheap: uses only live stats and the last scan results already in memory (never scans by itself)."""
+    mem = mem or memory_stats()
+    up = uptime_seconds() if up is None else up
+    d = disk_stats()
+    parts = []
+    free_pct = 100 * d["free"] / d["total"] if d.get("total") else 100
+    if free_pct < 10:
+        parts.append((30, f"Disk almost full ({free_pct:.0f}% free)"))
+    elif free_pct < 20:
+        parts.append((15, f"Disk getting full ({free_pct:.0f}% free)"))
+    swap = mem["swap_used"] / mem["swap_total"] if mem.get("swap_total") else 0
+    if swap >= 0.8:
+        parts.append((20, f"Swap {swap * 100:.0f}% full"))
+    elif swap >= 0.5:
+        parts.append((10, f"Swap {swap * 100:.0f}% full"))
+    if (up or 0) >= 7 * 86400:
+        parts.append((10, f"On for {int(up // 86400)} days"))
+    with _scan_lock:
+        cleanable = sum(sum(i["size"] for i in SCAN.get(c, {}).get("items", []) if i.get("selected") and not i.get("risky"))
+                        for c in ("caches", "logs", "dev"))
+    if cleanable >= 5e9:
+        parts.append((10, f"{cleanable / 1e9:.1f} GB safe to clean"))
+    if thermal_power()["throttled"]:
+        parts.append((10, "Running hot (slowed down)"))
+    score = max(0, 100 - sum(p for p, _ in parts))
+    return {"score": score, "issues": [t for _, t in parts], "cleanable": cleanable}
+
+
+def weekly_check():
+    """Scan only (nothing is removed), then one notification with the score and what can be cleaned."""
+    for cat in ("caches", "logs", "dev"):
+        run_scan(cat, {})
+    h = health_score()
+    msg = f"Health {h['score']}/100."
+    if h["cleanable"] >= 1e8:
+        msg += f" {h['cleanable'] / 1e9:.1f} GB safe to clean in Quick Scan."
+    if h["issues"]:
+        msg += " " + "; ".join(h["issues"][:2]) + "."
+    return msg
+
+
 # ------------------------------------------------------------------- http ---
 
 class Handler(BaseHTTPRequestHandler):
@@ -2004,6 +2342,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, job_state("speedtest"))
         if path == "/api/hogs":
             return self._send(200, hogs())
+        if path == "/api/helpers":
+            start_job("helpers", background_helpers, force=arg("start") == "1", max_age=60)
+            return self._send(200, job_state("helpers"))
+        if path == "/api/tips":
+            return self._send(200, {"browsers": browser_memory_saver(), "visual": visual_effects(), "thermal": thermal_power()})
+        if path == "/api/hidden-space":
+            start_job("hiddenspace", hidden_space, force=arg("start") == "1", max_age=600)
+            return self._send(200, job_state("hiddenspace"))
+        if path == "/api/dns":
+            return self._send(200, job_state("dns"))
+        if path == "/api/wifi/log":
+            return self._send(200, wifi_log())
+        if path == "/api/wifi/saved":
+            return self._send(200, saved_networks())
+        if path == "/api/score":
+            return self._send(200, health_score())
         if path == "/api/spotlight":
             start_job("spotlight", spotlight_info, force=arg("start") == "1", max_age=300)
             return self._send(200, job_state("spotlight"))
@@ -2042,6 +2396,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/speedtest":
             start_job("speedtest", speed_test, force=True)   # only on click: this one uses the internet
             return self._send(200, job_state("speedtest"))
+        if path == "/api/dns":
+            start_job("dns", dns_check, force=True)   # only on click: this one uses the internet
+            return self._send(200, job_state("dns"))
+        if path == "/api/settings/open":
+            return self._send(200, open_settings(str(body.get("pane", ""))))
+        if path == "/api/snapshots/thin":
+            if body.get("confirm") is not True:
+                return self._send(400, {"error": "confirm required"})
+            return self._send(200, thin_snapshots())
+        if path == "/api/wifi/forget":
+            if body.get("confirm") is not True or not isinstance(body.get("name"), str):
+                return self._send(400, {"error": "confirm and name required"})
+            return self._send(200, forget_network(body["name"]))
         if path == "/api/spotlight/open":
             return self._send(200, spotlight_open(str(body.get("id", ""))))
         if path == "/api/restart":

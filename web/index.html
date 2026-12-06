@@ -136,6 +136,12 @@
       <h3>Busy in the background</h3>
       <p class="muted small">Apps using CPU while you are not using them, with all their helper processes added up. The app in front is not counted as background.</p>
       <div id="speed-bg" class="list"></div>
+      <h3 class="mt">Quick wins</h3>
+      <p class="muted small">Settings that make a busy Mac feel faster. Mac Clean only reads them; you change them yourself.</p>
+      <div id="speed-tips" class="recs"></div>
+      <h3 class="mt">Hidden background helpers</h3>
+      <p class="muted small" id="helpers-sub">Updaters, sync and helper tools other companies install. They run without a window. You can turn off your own ones here; for system-wide ones use <b>Allow in the Background</b> in System Settings. Company security and IT tools are locked.</p>
+      <div id="speed-helpers" class="list"></div>
       <h3 class="mt">Browser tabs</h3>
       <p class="muted small">Each open tab or extension runs its own process. Hundreds of them use a lot of memory: close tabs you don't need.</p>
       <div id="speed-tabs" class="card strip"></div>
@@ -160,12 +166,23 @@
         <button class="btn primary" id="net-speed">Run speed test</button></div>
         <div id="net-speed-out" class="strip mt"></div>
       </div>
+      <div class="card notice mt">
+        <div class="row"><div><b>DNS speed check</b><div class="muted small">How fast your DNS (the internet's address book) answers, compared with Cloudflare 1.1.1.1 and Google 8.8.8.8. Asks for 6 common sites; uses the internet only when you click.</div></div>
+        <button class="btn" id="net-dns">Check DNS</button></div>
+        <div id="net-dns-out" class="mt"></div>
+      </div>
+      <h3 class="mt">Wi-Fi signal · last 7 days</h3>
+      <p class="muted small">Saved every 5 minutes while Mac Clean runs (kept on this Mac only). Dips below the dashed line (−70 dBm) mean slow, unstable Wi-Fi where you were.</p>
+      <div id="net-wifilog" class="card chart"></div>
       <h3 class="mt">Using the network right now</h3>
       <p class="muted small">Data per app in the last second. Updates every few seconds while this page is open.</p>
       <div id="net-usage" class="list"></div>
       <h3 class="mt">Connections</h3>
       <p class="muted small" id="net-note"></p>
       <div id="net-services" class="list"></div>
+      <h3 class="mt">Saved Wi-Fi networks</h3>
+      <p class="muted small" id="net-saved-sub">Your Mac joins these automatically. Old ones (hotels, cafés, old phones) can make it pick a slow network. Forgetting one asks for your admin password.</p>
+      <div id="net-saved" class="list"></div>
     </section>
 
     <!-- Startup -->
@@ -198,6 +215,8 @@
       <div id="lens-map" class="treemap"></div>
       <p id="lens-note" class="muted small"></p>
       <div id="lens-list" class="list mt"></div>
+      <h3 class="mt">Space Disk Map can't show</h3>
+      <div id="lens-hidden" class="list"></div>
     </section>
 
     <!-- Battery & Health -->
@@ -236,7 +255,7 @@
         <h3>Smart alerts</h3>
         <label class="switch-row"><input type="checkbox" id="al-cpu"> <span>An app uses over 80% CPU for 5+ minutes, or over a quarter of your memory</span></label>
         <label class="switch-row"><input type="checkbox" id="al-restart"> <span>Restart reminder: Mac on for 7+ days and swap over 70% full</span></label>
-        <label class="switch-row"><input type="checkbox" id="al-weekly"> <span>Weekly summary: space moved to the Trash and free space change</span></label>
+        <label class="switch-row"><input type="checkbox" id="al-weekly"> <span>Weekly health check: health score, GB safe to clean (it scans, never cleans), space moved to the Trash and free space change</span></label>
         <p class="muted small">Each alert is sent at most every 6 hours (restart: once a day). Checked every minute while Mac Clean runs.</p>
       </div>
     </section>

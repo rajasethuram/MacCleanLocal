@@ -123,7 +123,7 @@ function show(view) {
   for (const v of PAGES) $(`#view-${v}`).hidden = !(v === view || (v === "category" && isCat));
   if (isCat) openCategory(view);
   if (view !== "network") clearInterval(state.netTimer);
-  ({ trash: loadTrash, speed: loadSpeed, network: loadNetwork, memory: loadMemory, startup: loadStartup, health: () => loadHealth(false), uninstall: loadApps, lens: () => loadLens(state.lensPath),
+  ({ trash: loadTrash, speed: loadSpeed, network: loadNetwork, memory: loadMemory, startup: loadStartup, health: () => loadHealth(false), uninstall: loadApps, lens: () => { loadLens(state.lensPath); loadHiddenSpace(false); },
      history: loadHistory, settings: loadSettings, dashboard: loadDiskChart })[view]?.();
   if (view === "dashboard" && state.stats) renderStats(state.stats);
   updateBar();
@@ -163,6 +163,8 @@ function renderStats(s) {
     el("span", {}, el("b", {}, "Swap"), `${fmtBytes(m.swap_used)} of ${fmtBytes(m.swap_total)}`),
     el("span", {}, el("b", {}, "Compressed"), fmtBytes(m.compressed)),
     el("span", {}, el("b", {}, "Wired"), fmtBytes(m.wired)),
+    s.score ? el("span", { title: s.score.issues.join(" · ") || "No issues" }, el("b", {}, "Health"),
+      el("strong", { style: `color:var(--${s.score.score >= 80 ? "good" : s.score.score >= 60 ? "warn" : "bad"})` }, `${s.score.score}/100`)) : null,
   );
   const tb = $("#procs");
   tb.innerHTML = "";
@@ -542,6 +544,75 @@ function familyRow(g, extra) {
     extra.btn || el("span"),
     el("div", { class: "row-size" }, `${g.cpu.toFixed(0)}%`));
 }
+function quitBtn(g, after) {
+  if (g.itself || g.front) return null;
+  const b = el("button", { class: "btn small" }, g.mem >= 1024 ** 3 ? `Quit · frees ~${fmtBytes(g.mem)}` : "Quit");
+  if (g.security) { b.disabled = true; b.textContent = "Locked"; b.title = "Company security / IT tool"; }
+  else if (g.terminal) { b.disabled = true; b.textContent = "Terminal · locked"; b.title = "Quitting it closes all your terminals"; }
+  else armed(b, "Confirm quit", async () => {
+    const r = await post("/api/apps/quit", { id: g.id });
+    toast(r.ok ? `${g.name} quit. Freed about ${fmtBytes(g.mem)}.${/chrome|edge|brave|arc/i.test(g.name) ? " Reopen it later: your tabs come back." : ""}`
+      : `${g.name} didn't quit: ${r.error || "it may be asking to save"}`, 7000);
+    setTimeout(after, 800);
+    refreshStats();
+  });
+  return b;
+}
+const openPane = (pane) => post("/api/settings/open", { pane });
+const recRow = (lvl, title, body, btn) => el("div", { class: `rec ${lvl}` }, el("div", {}, el("div", { class: "rec-title" }, title), el("div", { class: "rec-body" }, body)), btn || null);
+async function loadTips() {
+  const box = $("#speed-tips");
+  box.innerHTML = "";
+  let t;
+  try { t = await api("/api/tips"); } catch (e) { return; }
+  for (const b of t.browsers) {
+    const lvl = b.on === false ? "warn" : "good";
+    const body = b.on === false ? `Off. Turn it on: type ${b.where} in ${b.browser}'s address bar. Tabs you haven't used for a while then sleep and free memory.`
+      : b.on ? `On${b.note ? " (" + b.note + ")" : ""}: tabs you don't use sleep and free memory.` : `${b.note}. Check it at ${b.where}.`;
+    box.append(recRow(lvl, `${b.browser}: ${b.feature} ${b.on === false ? "is off" : b.on ? "is on" : ""}`, body));
+  }
+  const v = t.visual;
+  const vis = v.reduce_transparency && v.reduce_motion;
+  box.append(recRow(vis ? "good" : "warn", vis ? "Light visual effects: on" : "Reduce transparency and motion",
+    vis ? "Transparency and motion are already reduced." : `${v.reduce_transparency ? "" : "Transparency is on. "}${v.reduce_motion ? "" : "Motion effects are on. "}Turning them off makes windows and Mission Control feel smoother on a busy Mac. System Settings → Accessibility → Display.`,
+    vis ? null : el("button", { class: "btn small", onclick: () => openPane("display") }, "Open Display settings")));
+  const th = t.thermal;
+  box.append(recRow(th.throttled ? "bad" : "good", th.throttled ? `Running hot: slowed to ${th.speed_limit}%` : "Temperature OK",
+    th.throttled ? "macOS is slowing the CPU to cool down. Keep vents clear, use a hard surface, quit heavy apps." : "macOS is not slowing the CPU for heat."));
+  if (th.low_power) box.append(recRow("warn", "Low Power Mode is on", "It saves battery but makes the Mac slower. Turn it off when plugged in: System Settings → Battery.",
+    el("button", { class: "btn small", onclick: () => openPane("battery") }, "Open Battery settings")));
+}
+async function loadHelpers(force) {
+  const list = $("#speed-helpers");
+  list.innerHTML = "";
+  list.append(spinner("Reading background helpers…"));
+  let j = await api(`/api/helpers${force ? "?start=1" : ""}`);
+  while (j.status === "scanning") { await sleep(600); j = await api("/api/helpers"); }
+  list.innerHTML = "";
+  if (j.status === "error") { list.append(el("div", { class: "empty" }, j.error)); return; }
+  const d = j.result;
+  list.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, "◌"),
+    el("div", {}, el("div", { class: "row-name" }, `${d.helpers.length} helpers installed · ${d.running} running now · ${d.updaters} are updaters`),
+      el("div", { class: "row-note" }, "Updaters only need to run now and then; apps still update when you open them.")),
+    el("button", { class: "btn small", onclick: () => openPane("login") }, "Allow in the Background…"), el("span")));
+  for (const a of d.helpers.slice(0, 20)) {
+    let ctl;
+    if (a.security) ctl = el("span", { class: "status on" }, "IT / security · locked");
+    else if (!a.editable) ctl = el("span", { class: "status " + (a.enabled ? "on" : "off") }, a.enabled ? "System-wide" : "Off");
+    else {
+      ctl = el("button", { class: "btn small" + (a.enabled ? "" : " primary") }, a.enabled ? "Turn off" : "Turn on");
+      ctl.addEventListener("click", async () => {
+        const r = await post("/api/startup/toggle", { id: a.id, enable: !a.enabled });
+        toast(r.ok ? `${a.label} turned ${a.enabled ? "off" : "on"}.` : `Couldn't change it: ${r.error}`);
+        loadHelpers(true);
+      });
+    }
+    list.append(el("div", { class: "row-item st-row" }, el("div", { class: "app-ico" }, a.vendor.slice(0, 1)),
+      el("div", {}, el("div", { class: "row-name" }, a.label, el("span", { class: "tag" }, a.vendor), a.updater ? el("span", { class: "tag" }, "updater") : null, impactTag(a)),
+        el("div", { class: "row-note" }, impactText(a)), el("div", { class: "row-path" }, a.program || a.plist)), ctl));
+  }
+  if (d.helpers.length > 20) list.append(el("p", { class: "muted small" }, `…and ${d.helpers.length - 20} more on the Startup Items page.`));
+}
 async function loadSpeed() {
   const s = state.stats || await api("/api/stats");
   const rs = $("#speed-restart");
@@ -560,9 +631,7 @@ async function loadSpeed() {
   const top = Math.max(1, ...busy.map((g) => g.cpu));
   if (!busy.length) bg.append(el("div", { class: "empty" }, "Nothing busy. "));
   for (const g of busy) {
-    let btn = null;
-    if (!g.security && !g.front && g.background_busy) btn = el("button", { class: "btn small", onclick: () => show("memory") }, "Quit in Free Memory");
-    bg.append(familyRow(g, { top, btn }));
+    bg.append(familyRow(g, { top, btn: quitBtn(g, loadSpeed) }));
   }
   tabs.innerHTML = "";
   if (!h.tabs.length) tabs.append(el("span", {}, "No Chromium browsers open (Safari and Firefox aren't counted)."));
@@ -572,6 +641,8 @@ async function loadSpeed() {
   const ttop = Math.max(1, ...h.tools.map((g) => g.cpu));
   for (const g of h.tools) tools.append(familyRow(g, { top: ttop }));
   $("#pill-speed").textContent = r.advise ? "!" : "";
+  loadTips();
+  loadHelpers(false);
   loadSpotlight(false);
 }
 async function loadSpotlight(force) {
@@ -623,6 +694,8 @@ async function loadNetwork() {
   sv.innerHTML = "";
   n.services.forEach((x, i) => sv.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, String(i + 1)),
     el("div", {}, el("div", { class: "row-name" }, x.name, x.device === n.interface ? el("span", { class: "tag ok" }, "in use") : null), el("div", { class: "row-path" }, x.device || "")), el("span"), el("span"))));
+  loadWifiLog();
+  loadSaved();
   loadUsage();
   clearInterval(state.netTimer);
   state.netTimer = setInterval(() => { if (state.view === "network" && !document.hidden) loadUsage(); }, 4000);
@@ -644,6 +717,66 @@ async function loadUsage() {
   state.usageBusy = false;
 }
 $("#net-refresh").addEventListener("click", loadNetwork);
+async function loadWifiLog() {
+  const box = $("#net-wifilog");
+  const d = await api("/api/wifi/log");
+  const pts = d.points;
+  if (pts.length < 2) { box.innerHTML = '<div class="muted">Recording… the chart appears after two readings (10 minutes on Wi-Fi).</div>'; return; }
+  const W = 760, H = 170, P = 44, lo = -95, hi = -30;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const x = (t) => P + ((t - t0) / Math.max(1, t1 - t0)) * (W - P - 10);
+  const y = (v) => H - 22 - ((Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (H - 40);
+  let path = "";
+  pts.forEach((p, i) => { path += `${i && p.t - pts[i - 1].t < 1200 ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.s).toFixed(1)} `; });  // gap = Mac asleep / off Wi-Fi
+  const when = (t) => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="Wi-Fi signal over time">
+    <line x1="${P}" y1="${y(-70)}" x2="${W - 10}" y2="${y(-70)}" class="grid"/>
+    <text x="${P - 6}" y="${y(-70) + 4}" text-anchor="end" class="axis">−70</text>
+    <text x="${P - 6}" y="${y(hi) + 4}" text-anchor="end" class="axis">${hi}</text><text x="${P - 6}" y="${y(lo) + 4}" text-anchor="end" class="axis">${lo} dBm</text>
+    <path d="${path}" class="line"/>
+    <text x="${P}" y="${H - 4}" class="axis">${when(t0)}</text><text x="${W - 10}" y="${H - 4}" text-anchor="end" class="axis">${when(t1)}</text></svg>`;
+  box.append(el("div", { class: "strip" }, el("span", {}, el("b", {}, "Average"), `${d.avg} dBm (${sigLabel(d.avg)})`),
+    el("span", {}, el("b", {}, "Worst"), `${d.min} dBm`), el("span", {}, el("b", {}, "Time weak"), `${d.weak_pct}%`)));
+}
+async function loadSaved() {
+  const box = $("#net-saved");
+  box.innerHTML = "";
+  const d = await api("/api/wifi/saved");
+  if (!d.networks.length) { box.append(el("div", { class: "empty" }, "No saved networks.")); return; }
+  const det = el("details", { class: "hist" }, el("summary", {}, el("span", {}, `${d.networks.length} saved networks`),
+    el("span", { class: "muted small" }, d.networks.length > 30 ? "Many saved: forget the ones you won't use again" : "")));
+  d.networks.forEach((n, i) => {
+    const b = el("button", { class: "btn small" }, "Forget…");
+    b.addEventListener("click", async () => {
+      const ok = await confirmBox({ title: `Forget “${n}”?`, body: "Your Mac will no longer join it automatically and its saved password is removed. macOS asks for your admin password. You can join it again later by typing the password.", ok: "Forget", danger: true });
+      if (!ok) return;
+      b.disabled = true;
+      const r = await post("/api/wifi/forget", { name: n, confirm: true });
+      toast(r.ok ? `Forgot ${n}.` : `Not changed: ${r.error}`, 6000);
+      loadSaved();
+    });
+    det.append(el("div", { class: "row-item" }, el("div", { class: "app-ico" }, String(i + 1)), el("div", {}, el("div", { class: "row-name" }, n)), b, el("span")));
+  });
+  box.append(det);
+}
+$("#net-dns").addEventListener("click", async () => {
+  const b = $("#net-dns"), out = $("#net-dns-out");
+  b.disabled = true; out.innerHTML = ""; out.append(spinner("Asking each DNS server for 6 sites…"));
+  let j = await post("/api/dns");
+  while (j.status === "scanning") { await sleep(700); j = await api("/api/dns"); }
+  out.innerHTML = ""; b.disabled = false;
+  if (j.status !== "done") { out.append(el("div", { class: "empty" }, `DNS check failed: ${j.error || "no connection?"}`)); return; }
+  const d = j.result;
+  const ok = d.servers.filter((r) => r.ms != null);
+  const best = ok.length ? Math.min(...ok.map((r) => r.ms)) : null;
+  const top = Math.max(1, ...ok.map((r) => r.ms));
+  for (const r of d.servers) out.append(el("div", { class: "row-item mem-row" }, el("div", { class: "app-ico" }, r.label.slice(0, 1)),
+    el("div", {}, el("div", { class: "row-name" }, r.label, r.ms != null && r.ms === best ? el("span", { class: "tag ok" }, "fastest") : null),
+      el("div", { class: "row-note" }, `${r.ip} · answered ${r.answered} of ${r.asked}`),
+      el("div", { class: "meter" }, el("span", { style: `width:${r.ms == null ? 0 : Math.max(2, (100 * r.ms) / top)}%` }))),
+    el("span"), el("div", { class: "row-size" }, r.ms == null ? "no answer" : `${r.ms} ms`)));
+  out.append(recRow(d.company ? "warn" : "good", "What to do", d.advice));
+});
 $("#net-speed").addEventListener("click", async () => {
   const b = $("#net-speed"), out = $("#net-speed-out");
   b.disabled = true; b.textContent = "Testing… (about 20 s)";
@@ -822,6 +955,46 @@ async function loadLens(path, force) {
 }
 $("#lens-rescan").addEventListener("click", () => loadLens(state.lensPath, true));
 
+async function loadHiddenSpace(force) {
+  const box = $("#lens-hidden");
+  box.innerHTML = "";
+  box.append(spinner("Checking purgeable space, snapshots and Office data…"));
+  let j = await api(`/api/hidden-space${force ? "?start=1" : ""}`);
+  while (j.status === "scanning") { await sleep(800); j = await api("/api/hidden-space"); }
+  box.innerHTML = "";
+  if (j.status === "error") { box.append(el("div", { class: "empty" }, j.error)); return; }
+  const h = j.result;
+  box.append(recRow(h.purgeable > 1024 ** 3 ? "warn" : "good", `Purgeable space: ${fmtBytes(h.purgeable)}`,
+    `Finder shows ${fmtBytes(h.finder_free)} free, apps see ${fmtBytes(h.free)}. The difference is purgeable: iCloud copies, caches and snapshots macOS removes by itself when space runs low. Nothing to do.`,
+    el("button", { class: "btn small", onclick: () => openPane("storage") }, "Storage settings")));
+  let thin = null;
+  if (h.snapshots.length) {
+    thin = el("button", { class: "btn small" }, "Remove snapshots…");
+    thin.addEventListener("click", async () => {
+      const ok = await confirmBox({ title: "Remove Time Machine's local snapshots?", body: "These are short-term backup copies kept on this Mac. Your backups on the Time Machine disk or network drive are not touched. Once removed, you can't restore files from them. macOS may ask for your admin password.", ok: "Remove snapshots", danger: true });
+      if (!ok) return;
+      thin.disabled = true; thin.textContent = "Removing…";
+      const r = await post("/api/snapshots/thin", { confirm: true });
+      toast(r.ok ? `Removed ${r.removed} snapshot(s).` : `Not removed: ${r.error}`, 7000);
+      loadHiddenSpace(true);
+    });
+  }
+  box.append(recRow(h.snapshots.length ? "warn" : "good", `Time Machine local snapshots: ${h.snapshots.length}`,
+    h.snapshots.length ? `Newest ${h.snapshots[h.snapshots.length - 1]}. They hold space Disk Map can't see.` : "None on this Mac.", thin));
+  const o = h.office;
+  if (o && o.total > 500 * 1024 ** 2) {
+    box.append(el("div", { class: "card" }, el("h3", {}, `Microsoft Office data: ${fmtBytes(o.total)}`),
+      el("p", { class: "muted small" }, "Folder UBF8T346G9.Office in ~/Library/Group Containers. Do not move it to the Trash: Outlook, Word and Excel keep your offline mail, settings and add-ins here."),
+      ...o.parts.map((x) => el("div", { class: "kv" }, el("span", { class: "muted" }, x.name), el("b", {}, fmtBytes(x.size)))),
+      o.outlook > 2 * 1024 ** 3 ? el("div", { class: "muted small mt" },
+        el("b", {}, "To shrink Outlook's part safely, inside Outlook: "),
+        el("ol", {}, el("li", {}, "Empty Deleted Items and Junk Email (right-click the folder)."),
+          el("li", {}, "Search Has attachments, sort by size, delete big emails you don't need (then empty Deleted Items)."),
+          el("li", {}, "Microsoft 365 / Exchange / Outlook.com: remove the account and add it again. Mail stays on the server; Outlook downloads a fresh, smaller copy."),
+          el("li", {}, "Before step 3, back up any “On My Computer” folders: they live only on this Mac."))) : null));
+  }
+}
+
 /* ---------- battery & health ---------- */
 async function loadHealth(force) {
   const box = $("#health");
@@ -852,6 +1025,12 @@ async function loadHealth(force) {
   box.append(card("Time Machine snapshots on this Mac",
     kv("Local snapshots", String(h.snapshots.length)),
     el("p", { class: "muted small" }, h.snapshots.length ? `Newest: ${h.snapshots[h.snapshots.length - 1]}. macOS deletes these by itself when space runs low, and they count as “purgeable” space.` : "None. Nothing hidden here.")));
+  const th = h.thermal || {};
+  box.append(card("Heat & power mode",
+    kv("CPU speed limit", `${th.speed_limit ?? 100}%`, th.throttled ? "bad" : "good"),
+    kv("Low Power Mode", th.low_power ? "On (slower, saves battery)" : "Off", th.low_power ? "warn" : null),
+    el("p", { class: "muted small" }, th.throttled ? "macOS is slowing the Mac down to cool it. Keep vents clear, use a hard surface, quit heavy apps." : "No heat slow-down recorded."),
+    el("button", { class: "btn small", onclick: () => openPane("battery") }, "Battery settings")));
   const top = h.energy.slice(0, 8);
   box.append(card("Using the most energy now",
     ...(top.length ? top.map((e) => kv(e.name, e.power.toFixed(1))) : [el("p", { class: "muted" }, "Nothing busy right now.")]),
